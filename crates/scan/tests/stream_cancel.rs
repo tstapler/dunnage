@@ -71,7 +71,7 @@ fn cancel_should_return_within_the_bound_truncated_and_save_what_was_visited_Whe
     // cancel on progress, not on a timer: a fast machine can finish the whole walk first
     let c = Arc::clone(&cancel);
     fake.on_finish = Box::new(move |_, n| {
-        if n == 5_000 {
+        if n >= 5_000 {
             c.store(true, Ordering::Relaxed);
         }
     });
