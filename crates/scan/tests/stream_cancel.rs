@@ -64,7 +64,9 @@ fn cancel_after(cancel: &Arc<AtomicBool>, d: Duration) -> std::thread::JoinHandl
 #[test]
 fn cancel_should_return_within_the_bound_truncated_and_save_what_was_visited_When_walk_of_200000_dirs(
 ) {
-    let fake = FakeFs::new(200_000, 10);
+    let mut fake = FakeFs::new(200_000, 10);
+    // without a delay a fast machine finishes the walk before the 50 ms cancel
+    fake.delay = Box::new(|_| Duration::from_millis(1));
     let dir = tmp("prompt");
     let roots = vec![PathBuf::from(ROOT)];
     let cancel = Arc::new(AtomicBool::new(false));
