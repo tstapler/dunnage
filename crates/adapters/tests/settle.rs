@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dunnage_adapters::settle::settle;
 use dunnage_adapters::space_meter::SysfsAllocSource;
@@ -143,4 +143,24 @@ fn settle_should_return_last_value_and_note_did_not_stabilise_When_counter_keeps
     assert!(!st.stable);
     assert!(st.data_bytes_used.unwrap() < 1_000_000);
     assert!(st.waited_ms >= 2000, "waited {} ms", st.waited_ms);
+}
+
+#[test]
+fn settle_should_not_report_stable_When_only_a_shortened_last_poll_matches() {
+    // a counter that falls at most once per 20 ms: two reads closer together than that always match
+    let value = Cell::new(1_000_u64);
+    let changed = Cell::new(Instant::now());
+    let st = settle(
+        || {},
+        || {
+            if changed.get().elapsed() >= Duration::from_millis(20) {
+                value.set(value.get() - 1);
+                changed.set(Instant::now());
+            }
+            Some(value.get())
+        },
+        Duration::from_millis(55),
+        Duration::from_millis(50),
+    );
+    assert!(!st.stable, "judged stable after {} ms", st.waited_ms);
 }
