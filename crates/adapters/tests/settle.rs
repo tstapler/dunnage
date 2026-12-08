@@ -147,20 +147,20 @@ fn settle_should_return_last_value_and_note_did_not_stabilise_When_counter_keeps
 
 #[test]
 fn settle_should_not_report_stable_When_only_a_shortened_last_poll_matches() {
-    // a counter that falls at most once per 20 ms: two reads closer together than that always match
+    // a counter that falls at most once per 200 ms: two reads closer together than that always match
     let value = Cell::new(1_000_u64);
     let changed = Cell::new(Instant::now());
     let st = settle(
         || {},
         || {
-            if changed.get().elapsed() >= Duration::from_millis(20) {
+            if changed.get().elapsed() >= Duration::from_millis(200) {
                 value.set(value.get() - 1);
                 changed.set(Instant::now());
             }
             Some(value.get())
         },
-        Duration::from_millis(55),
-        Duration::from_millis(50),
+        Duration::from_millis(350),
+        Duration::from_millis(250),
     );
     assert!(!st.stable, "judged stable after {} ms", st.waited_ms);
 }
