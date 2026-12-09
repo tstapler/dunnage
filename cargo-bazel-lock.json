@@ -1,5 +1,5 @@
 {
-  "checksum": "bd96266c4c84ed553bc7ea907aae1eecb4f26808ec3e118f925d853ffeacc9b1",
+  "checksum": "d23c67193cdfb25b32a08eba6404bf5452e63797328e5fe1486e16ad8e232423",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2087,7 +2087,7 @@
         ],
         "deps_dev": [
           {
-            "id": "expectrl 0.7.1",
+            "id": "expectrl 0.9.0",
             "target": "expectrl"
           },
           {
@@ -2316,7 +2316,7 @@
         ],
         "deps_dev": [
           {
-            "id": "expectrl 0.7.1",
+            "id": "expectrl 0.9.0",
             "target": "expectrl"
           },
           {
@@ -2520,7 +2520,7 @@
       ],
       "version": "0.3.14"
     },
-    "expectrl 0.7.1": {
+    "expectrl 0.9.0": {
       "common_attrs": {
         "deps": {
           "common": [
@@ -2536,7 +2536,7 @@
                 "target": "nix"
               },
               {
-                "id": "ptyprocess 0.4.1",
+                "id": "ptyprocess 0.5.0",
                 "target": "ptyprocess"
               }
             ],
@@ -2560,8 +2560,8 @@
       "package_url": "https://github.com/zhiburt/expectrl",
       "repository": {
         "Http": {
-          "sha256": "ede784925953fcab9a3351d5009bcb8d2b0c13e940924c88087e8e2ce0c4717a",
-          "url": "https://static.crates.io/crates/expectrl/0.7.1/download"
+          "sha256": "9e0df3044b2257277f573d1e40912ebd4d5891f7588640e3125cbbbb24ff7be3",
+          "url": "https://static.crates.io/crates/expectrl/0.9.0/download"
         }
       },
       "targets": [
@@ -2572,7 +2572,7 @@
           }
         }
       ],
-      "version": "0.7.1"
+      "version": "0.9.0"
     },
     "fastrand 2.5.0": {
       "common_attrs": {
@@ -4823,7 +4823,7 @@
       ],
       "version": "0.1.32"
     },
-    "ptyprocess 0.4.1": {
+    "ptyprocess 0.5.0": {
       "common_attrs": {
         "deps": [
           {
@@ -4843,8 +4843,8 @@
       "package_url": "https://github.com/zhiburt/ptyprocess",
       "repository": {
         "Http": {
-          "sha256": "7e05aef7befb11a210468a2d77d978dde2c6381a0381e33beb575e91f57fe8cf",
-          "url": "https://static.crates.io/crates/ptyprocess/0.4.1/download"
+          "sha256": "101be273c0b1680d7056afddbaa88f02b6e9f2dc161165c30bee9914b6025a79",
+          "url": "https://static.crates.io/crates/ptyprocess/0.5.0/download"
         }
       },
       "targets": [
@@ -4855,7 +4855,7 @@
           }
         }
       ],
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     "quick-error 1.2.3": {
       "common_attrs": {
@@ -8446,7 +8446,7 @@
     "unicode-width 0.2.3"
   ],
   "direct_dev_deps": [
-    "expectrl 0.7.1",
+    "expectrl 0.9.0",
     "insta 1.49.0",
     "peak_alloc 0.3.0",
     "proptest 1.12.0",
