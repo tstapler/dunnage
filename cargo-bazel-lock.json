@@ -1,5 +1,5 @@
 {
-  "checksum": "3e2794a6bcb33adf2dd871d5e416f9230e5fef4ad47f409004aa768a1ec99dd8",
+  "checksum": "d23c67193cdfb25b32a08eba6404bf5452e63797328e5fe1486e16ad8e232423",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2156,7 +2156,7 @@
             "target": "thiserror"
           },
           {
-            "id": "toml 0.8.23",
+            "id": "toml 1.2.1+spec-1.1.0",
             "target": "toml"
           }
         ],
@@ -5964,6 +5964,7 @@
       "build_script_attrs": {},
       "common_attrs": {
         "crate_features": [
+          "alloc",
           "default",
           "result",
           "std"
@@ -6132,18 +6133,20 @@
       ],
       "version": "1.0.154"
     },
-    "serde_spanned 0.6.9": {
+    "serde_spanned 1.1.3": {
       "common_attrs": {
         "crate_features": [
-          "serde"
+          "alloc",
+          "serde",
+          "std"
         ],
         "deps": [
           {
-            "id": "serde 1.0.229",
-            "target": "serde"
+            "id": "serde_core 1.0.229",
+            "target": "serde_core"
           }
         ],
-        "edition": "2021"
+        "edition": "2024"
       },
       "library_target_name": "serde_spanned",
       "license": "MIT OR Apache-2.0",
@@ -6156,8 +6159,8 @@
       "package_url": "https://github.com/toml-rs/toml",
       "repository": {
         "Http": {
-          "sha256": "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3",
-          "url": "https://static.crates.io/crates/serde_spanned/0.6.9/download"
+          "sha256": "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782",
+          "url": "https://static.crates.io/crates/serde_spanned/1.1.3/download"
         }
       },
       "targets": [
@@ -6168,7 +6171,7 @@
           }
         }
       ],
-      "version": "0.6.9"
+      "version": "1.1.3"
     },
     "shlex 2.0.1": {
       "common_attrs": {
@@ -7055,32 +7058,42 @@
       ],
       "version": "0.1.9"
     },
-    "toml 0.8.23": {
+    "toml 1.2.1+spec-1.1.0": {
       "common_attrs": {
         "crate_features": [
           "default",
           "display",
-          "parse"
+          "parse",
+          "serde",
+          "std"
         ],
         "deps": [
           {
-            "id": "serde 1.0.229",
-            "target": "serde"
+            "id": "serde_core 1.0.229",
+            "target": "serde_core"
           },
           {
-            "id": "serde_spanned 0.6.9",
+            "id": "serde_spanned 1.1.3",
             "target": "serde_spanned"
           },
           {
-            "id": "toml_datetime 0.6.11",
+            "id": "toml_datetime 1.1.3+spec-1.1.0",
             "target": "toml_datetime"
           },
           {
-            "id": "toml_edit 0.22.27",
-            "target": "toml_edit"
+            "id": "toml_parser 1.1.5+spec-1.1.0",
+            "target": "toml_parser"
+          },
+          {
+            "id": "toml_writer 1.2.0+spec-1.1.0",
+            "target": "toml_writer"
+          },
+          {
+            "id": "winnow 1.0.5",
+            "target": "winnow"
           }
         ],
-        "edition": "2021"
+        "edition": "2024"
       },
       "library_target_name": "toml",
       "license": "MIT OR Apache-2.0",
@@ -7093,8 +7106,8 @@
       "package_url": "https://github.com/toml-rs/toml",
       "repository": {
         "Http": {
-          "sha256": "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362",
-          "url": "https://static.crates.io/crates/toml/0.8.23/download"
+          "sha256": "d5755c51863cdac711f1956baf8eb9588e060755f7d3c4c979e70ea1e1f32cd7",
+          "url": "https://static.crates.io/crates/toml/1.2.1+spec-1.1.0/download"
         }
       },
       "targets": [
@@ -7105,52 +7118,39 @@
           }
         }
       ],
-      "version": "0.8.23"
-    },
-    "toml_datetime 0.6.11": {
-      "common_attrs": {
-        "crate_features": [
-          "serde"
-        ],
-        "deps": [
-          {
-            "id": "serde 1.0.229",
-            "target": "serde"
-          }
-        ],
-        "edition": "2021"
-      },
-      "library_target_name": "toml_datetime",
-      "license": "MIT OR Apache-2.0",
-      "license_file": "LICENSE-APACHE",
-      "license_ids": [
-        "Apache-2.0",
-        "MIT"
-      ],
-      "name": "toml_datetime",
-      "package_url": "https://github.com/toml-rs/toml",
-      "repository": {
-        "Http": {
-          "sha256": "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c",
-          "url": "https://static.crates.io/crates/toml_datetime/0.6.11/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "toml_datetime",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "0.6.11"
+      "version": "1.2.1+spec-1.1.0"
     },
     "toml_datetime 1.1.3+spec-1.1.0": {
       "common_attrs": {
-        "crate_features": [
-          "alloc",
-          "default",
-          "std"
+        "crate_features": {
+          "common": [
+            "alloc",
+            "serde",
+            "std"
+          ],
+          "selects": {
+            "aarch64-apple-darwin": [
+              "default"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "default"
+            ],
+            "x86_64-pc-windows-msvc": [
+              "default"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "default"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "default"
+            ]
+          }
+        },
+        "deps": [
+          {
+            "id": "serde_core 1.0.229",
+            "target": "serde_core"
+          }
         ],
         "edition": "2024"
       },
@@ -7178,66 +7178,6 @@
         }
       ],
       "version": "1.1.3+spec-1.1.0"
-    },
-    "toml_edit 0.22.27": {
-      "common_attrs": {
-        "crate_features": [
-          "display",
-          "parse",
-          "serde"
-        ],
-        "deps": [
-          {
-            "id": "indexmap 2.14.2",
-            "target": "indexmap"
-          },
-          {
-            "id": "serde 1.0.229",
-            "target": "serde"
-          },
-          {
-            "id": "serde_spanned 0.6.9",
-            "target": "serde_spanned"
-          },
-          {
-            "id": "toml_datetime 0.6.11",
-            "target": "toml_datetime"
-          },
-          {
-            "id": "toml_write 0.1.2",
-            "target": "toml_write"
-          },
-          {
-            "id": "winnow 0.7.15",
-            "target": "winnow"
-          }
-        ],
-        "edition": "2021"
-      },
-      "library_target_name": "toml_edit",
-      "license": "MIT OR Apache-2.0",
-      "license_file": "LICENSE-APACHE",
-      "license_ids": [
-        "Apache-2.0",
-        "MIT"
-      ],
-      "name": "toml_edit",
-      "package_url": "https://github.com/toml-rs/toml",
-      "repository": {
-        "Http": {
-          "sha256": "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a",
-          "url": "https://static.crates.io/crates/toml_edit/0.22.27/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "toml_edit",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "0.22.27"
     },
     "toml_edit 0.25.19+spec-1.1.0": {
       "common_attrs": {
@@ -7291,11 +7231,29 @@
     },
     "toml_parser 1.1.5+spec-1.1.0": {
       "common_attrs": {
-        "crate_features": [
-          "alloc",
-          "default",
-          "std"
-        ],
+        "crate_features": {
+          "common": [
+            "alloc",
+            "std"
+          ],
+          "selects": {
+            "aarch64-apple-darwin": [
+              "default"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "default"
+            ],
+            "x86_64-pc-windows-msvc": [
+              "default"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "default"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "default"
+            ]
+          }
+        },
         "deps": [
           {
             "id": "winnow 1.0.5",
@@ -7329,39 +7287,38 @@
       ],
       "version": "1.1.5+spec-1.1.0"
     },
-    "toml_write 0.1.2": {
+    "toml_writer 1.2.0+spec-1.1.0": {
       "common_attrs": {
         "crate_features": [
           "alloc",
-          "default",
           "std"
         ],
-        "edition": "2021"
+        "edition": "2024"
       },
-      "library_target_name": "toml_write",
+      "library_target_name": "toml_writer",
       "license": "MIT OR Apache-2.0",
       "license_file": "LICENSE-APACHE",
       "license_ids": [
         "Apache-2.0",
         "MIT"
       ],
-      "name": "toml_write",
+      "name": "toml_writer",
       "package_url": "https://github.com/toml-rs/toml",
       "repository": {
         "Http": {
-          "sha256": "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801",
-          "url": "https://static.crates.io/crates/toml_write/0.1.2/download"
+          "sha256": "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a",
+          "url": "https://static.crates.io/crates/toml_writer/1.2.0+spec-1.1.0/download"
         }
       },
       "targets": [
         {
           "Library": {
-            "crate_name": "toml_write",
+            "crate_name": "toml_writer",
             "crate_root": "src/lib.rs"
           }
         }
       ],
-      "version": "0.1.2"
+      "version": "1.2.0+spec-1.1.0"
     },
     "ucd-trie 0.1.7": {
       "common_attrs": {
@@ -8324,49 +8281,53 @@
       ],
       "version": "0.42.2"
     },
-    "winnow 0.7.15": {
-      "common_attrs": {
-        "crate_features": [
-          "alloc",
-          "default",
-          "std"
-        ],
-        "edition": "2021"
-      },
-      "library_target_name": "winnow",
-      "license": "MIT",
-      "license_file": "LICENSE-MIT",
-      "license_ids": [
-        "MIT"
-      ],
-      "name": "winnow",
-      "package_url": "https://github.com/winnow-rs/winnow",
-      "repository": {
-        "Http": {
-          "sha256": "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945",
-          "url": "https://static.crates.io/crates/winnow/0.7.15/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "winnow",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "0.7.15"
-    },
     "winnow 1.0.5": {
       "common_attrs": {
-        "crate_features": [
-          "alloc",
-          "ascii",
-          "binary",
-          "default",
-          "parser",
-          "std"
-        ],
+        "crate_features": {
+          "common": [],
+          "selects": {
+            "aarch64-apple-darwin": [
+              "alloc",
+              "ascii",
+              "binary",
+              "default",
+              "parser",
+              "std"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "alloc",
+              "ascii",
+              "binary",
+              "default",
+              "parser",
+              "std"
+            ],
+            "x86_64-pc-windows-msvc": [
+              "alloc",
+              "ascii",
+              "binary",
+              "default",
+              "parser",
+              "std"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "alloc",
+              "ascii",
+              "binary",
+              "default",
+              "parser",
+              "std"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "alloc",
+              "ascii",
+              "binary",
+              "default",
+              "parser",
+              "std"
+            ]
+          }
+        },
         "edition": "2021"
       },
       "library_target_name": "winnow",
@@ -8481,7 +8442,7 @@
     "serde_json 1.0.154",
     "steamlocate 2.1.1",
     "thiserror 2.0.21",
-    "toml 0.8.23",
+    "toml 1.2.1+spec-1.1.0",
     "unicode-width 0.2.3"
   ],
   "direct_dev_deps": [
