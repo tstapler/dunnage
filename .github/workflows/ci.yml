@@ -44,7 +44,7 @@ jobs:
         with:
           disk-cache: ${{ matrix.os }}
           repository-cache: true
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          cache-save: ${{ github.event_name == 'push' }}
       - name: tools for the tests that trace, sandbox and quote for zsh (named skips otherwise)
         if: runner.os == 'Linux'
         run: |
@@ -91,7 +91,7 @@ jobs:
         with:
           disk-cache: lint
           repository-cache: true
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          cache-save: ${{ github.event_name == 'push' }}
       - name: rustfmt and clippy -D warnings, default and nogate registries
         run: |
           bazel build --config=ci --config=lint //...
@@ -113,7 +113,7 @@ jobs:
         with:
           disk-cache: checks
           repository-cache: true
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          cache-save: ${{ github.event_name == 'push' }}
       - name: tools for the contract and token-site checks
         run: |
           sudo apt-get install -y --no-install-recommends jq
