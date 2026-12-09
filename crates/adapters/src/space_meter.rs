@@ -12,7 +12,8 @@ use dunnage_core::ports::SpaceMeter;
 use dunnage_core::{AllocSnapshot, FsSnapshot, Platform, Settled, SpaceUse};
 use dunnage_scan::btrfs::{self, Allocation, SpaceInfo};
 
-use crate::{settle, statvfs};
+use crate::settle::{self, Reading};
+use crate::statvfs;
 
 const MOUNTINFO: &str = "/proc/self/mountinfo";
 /// Shown when the filesystem type cannot be named; the report prints `n/a (filesystem is unknown)`.
@@ -150,6 +151,19 @@ pub fn read_fs_dir_allocation(dir: &Path) -> Result<AllocSnapshot, String> {
         .map_err(|e| e.to_string())
 }
 
+impl RealSpaceMeter {
+    /// Unlike `snapshot`, keeps a failed btrfs read apart from "this is not btrfs".
+    fn read_data_used(&self, path: &Path) -> Reading {
+        if self.platform != Platform::Linux || self.fs_type(path) != "btrfs" {
+            return Reading::NoCounter;
+        }
+        match self.source.read_allocation(path) {
+            Ok(a) => Reading::Value(a.data.bytes_used),
+            Err(_) => Reading::Failed,
+        }
+    }
+}
+
 impl SpaceMeter for RealSpaceMeter {
     fn try_snapshot(&self, path: &Path) -> std::io::Result<FsSnapshot> {
         statvfs::df(path)?;
@@ -180,7 +194,7 @@ impl SpaceMeter for RealSpaceMeter {
     fn settle(&self, path: &Path, timeout: Duration) -> Settled {
         settle::settle(
             || settle::sync_filesystem(path),
-            || self.snapshot(path).btrfs.map(|a| a.data.bytes_used),
+            || self.read_data_used(path),
             timeout,
             SETTLE_POLL,
         )
