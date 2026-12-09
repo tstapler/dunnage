@@ -64,21 +64,27 @@ fn cancel_after(cancel: &Arc<AtomicBool>, d: Duration) -> std::thread::JoinHandl
 #[test]
 fn cancel_should_return_within_the_bound_truncated_and_save_what_was_visited_When_walk_of_200000_dirs(
 ) {
-    let fake = FakeFs::new(200_000, 10);
+    let mut fake = FakeFs::new(200_000, 10);
     let dir = tmp("prompt");
     let roots = vec![PathBuf::from(ROOT)];
     let cancel = Arc::new(AtomicBool::new(false));
-    let timer = cancel_after(&cancel, Duration::from_millis(50));
+    // cancel on progress, not on a timer: a fast machine can finish the whole walk first
+    let c = Arc::clone(&cancel);
+    fake.on_finish = Box::new(move |_, n| {
+        if n >= 5_000 {
+            c.store(true, Ordering::Relaxed);
+        }
+    });
     let rec = Recorder::default();
     let t = Instant::now();
     let summary = cached(&dir)
         .stream(&request(&roots, 8, &cancel), &rec.sink(), &fake)
         .unwrap();
     let took = t.elapsed();
-    timer.join().unwrap();
     assert!(summary.truncated);
     assert!(took < Duration::from_secs(3), "returned in {took:?}");
     let visited = fake.finished.load(Ordering::Relaxed);
+    assert!(visited >= 5_000, "work was done before the cancel");
     assert!(visited < 200_000, "the walk was cut short");
     let saved = cache::load(&dir.join("c.bin"));
     assert_eq!(
@@ -122,7 +128,9 @@ fn walk_should_return_at_once_with_no_events_When_the_token_is_set_before_the_st
 
 #[test]
 fn walk_should_write_no_cache_or_temp_file_When_the_save_gate_is_clear() {
-    let fake = FakeFs::new(100_000, 10);
+    let mut fake = FakeFs::new(100_000, 10);
+    // each listing takes 1 ms, so the walk cannot finish before the 30 ms cancel however fast the machine is
+    fake.delay = Box::new(|_| Duration::from_millis(1));
     let dir = tmp("gate");
     let roots = vec![PathBuf::from(ROOT)];
     let cancel = Arc::new(AtomicBool::new(false));

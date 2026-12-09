@@ -26,6 +26,9 @@ enum Rule {
     ToolOwned(String),
     UnderRoots(Vec<String>),
     UnderLibrary(Vec<String>),
+    /// Exactly the pattern below the cargo home (`~/.cargo`, or the `CARGO_HOME` the verifier was run with when
+    /// it is a clean path strictly below `$HOME`), no `.git` component.
+    UnderCargoHome(Vec<String>),
 }
 
 /// The parsed `ci/allowed-roots.txt`.
@@ -60,6 +63,7 @@ impl AllowedTable {
                 "tool-owned" => Rule::ToolOwned(value),
                 "under-roots" => Rule::UnderRoots(segments(&value)),
                 "under-library" => Rule::UnderLibrary(segments(&value)),
+                "under-cargo-home" => Rule::UnderCargoHome(segments(&value)),
                 _ => return Err(bad()),
             };
             t.rules.entry(kind.to_string()).or_default().push(rule);
@@ -205,7 +209,8 @@ impl VerifyError {
 pub struct VerifyInputs<'a> {
     pub table: &'a AllowedTable,
     pub home: &'a Path,
-    /// `roots` of the owner's `config.toml`, read now.
+    /// `roots` of the owner's `config.toml`, read now. The cleaner kinds' rows are judged against the table's
+    /// defaults and these; the explorer kind no longer needs a root (it is judged by `explorer_floor`).
     pub config_roots: Option<&'a [PathBuf]>,
 }
 
@@ -214,24 +219,9 @@ pub struct VerifyInputs<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct VerifyExtras {
     pub own_dirs: Vec<PathBuf>,
-}
-
-impl VerifyInputs<'_> {
-    /// The roots a deletion is judged against: the reviewed table's defaults (`~` expanded) plus the owner's
-    /// `config.toml`, never the roots the run recorded about itself.
-    pub(crate) fn trusted_roots(&self) -> Vec<Vec<u8>> {
-        let mut roots: Vec<Vec<u8>> = self
-            .table
-            .default_roots
-            .iter()
-            .map(|r| expand(r, self.home))
-            .collect();
-        if let Some(extra) = self.config_roots {
-            use std::os::unix::ffi::OsStrExt;
-            roots.extend(extra.iter().map(|r| r.as_os_str().as_bytes().to_vec()));
-        }
-        roots
-    }
+    /// `CARGO_HOME` of the verifying shell. `~/.cargo` is always accepted; this adds one more base, and only
+    /// when it is a clean absolute path strictly below `$HOME`.
+    pub cargo_home: Option<PathBuf>,
 }
 
 pub(crate) fn show(bytes: &[u8]) -> String {
@@ -293,6 +283,30 @@ fn matches_under(pat: &[String], roots: &[Vec<u8>], p: &[&[u8]]) -> bool {
     })
 }
 
+/// `p` is `<base>/<pat>` for one of the cargo homes: `~/.cargo` and, when given, the verifier's `CARGO_HOME`.
+fn matches_cargo_home(
+    pat: &[String],
+    home: &[&[u8]],
+    cargo_home: Option<&Path>,
+    p: &[&[u8]],
+) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let default: Vec<&[u8]> = home.iter().copied().chain([&b".cargo"[..]]).collect();
+    let moved_parts = cargo_home
+        .and_then(|c| components(c.as_os_str().as_bytes()))
+        .filter(|c| under(c, home).is_some_and(|rel| !rel.is_empty()));
+    [Some(default), moved_parts]
+        .into_iter()
+        .flatten()
+        .any(|base| {
+            under(p, &base).is_some_and(|rel| {
+                rel.len() == pat.len()
+                    && rel.iter().all(|c| *c != b".git")
+                    && rel.iter().zip(pat).all(|(c, s)| seg_matches(s, c))
+            })
+        })
+}
+
 fn matches_library(pat: &[String], libraries: &[Vec<u8>], p: &[&[u8]]) -> bool {
     libraries.iter().any(|l| {
         components(l)
@@ -308,7 +322,13 @@ enum Verdict {
     Outside(String),
 }
 
-fn judge(kind: &str, path: &[u8], inp: &VerifyInputs, rec: &Recorded) -> Verdict {
+fn judge(
+    kind: &str,
+    path: &[u8],
+    inp: &VerifyInputs,
+    extras: &VerifyExtras,
+    rec: &Recorded,
+) -> Verdict {
     let Some(p) = components(path) else {
         return Verdict::Outside(
             "path is relative or not lexically clean (a '..', '.', or empty component)".into(),
@@ -341,6 +361,9 @@ fn judge(kind: &str, path: &[u8], inp: &VerifyInputs, rec: &Recorded) -> Verdict
             }),
             Rule::UnderRoots(pat) => matches_under(pat, &roots, &p),
             Rule::UnderLibrary(pat) => matches_library(pat, &rec.steam_libraries, &p),
+            Rule::UnderCargoHome(pat) => {
+                matches_cargo_home(pat, &home, extras.cargo_home.as_deref(), &p)
+            }
         };
         if ok {
             return Verdict::Inside;
@@ -526,7 +549,7 @@ fn judge_line(
             Some(reason) => Verdict::Outside(reason),
         };
     }
-    judge(kind, bytes, inp, rec)
+    judge(kind, bytes, inp, extras, rec)
 }
 
 /// A `Partial` result or an `intent` whose path the table does not allow. It is not a counted deletion.

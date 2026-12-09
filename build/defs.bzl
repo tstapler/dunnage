@@ -48,7 +48,7 @@ def dc_library(name, crate_name, srcs, deps, proc_macro_deps = [], crate_feature
         crate_name = crate_name,
         srcs = srcs,
         edition = "2021",
-        version = "0.1.0",
+        version = "0.3.1",
         proc_macro_deps = proc_macro_deps,
         compile_data = compile_data,
         rustc_env_files = [MANIFEST_ENV],
@@ -95,6 +95,14 @@ def dc_integration_tests(crate, deps, proc_macro_deps, features = [], data = [],
             rustc_env_files = [MANIFEST_ENV],
             lint_config = LINTS,
         )
+        if "linux_only" in extra:
+            # `linux_only` is the reason, e.g. a pinned test file that cannot be edited; other platforms skip the
+            # target (bazel lists it as incompatible).
+            kw["target_compatible_with"] = select({
+                "@platforms//os:linux": [],
+                "//conditions:default": ["@platforms//:incompatible"],
+            })
+            kw["tags"] = kw["tags"] + ["linux-only"]
         if "timeout" in extra:
             kw["timeout"] = extra["timeout"]
         if "flaky" in extra:

@@ -15,8 +15,9 @@ use crate::explore::mark_check::{
 };
 use crate::explore::marks::Marks;
 use crate::explore::msg::MarkRefusal;
+use crate::explorer_floor::explorer_anchor;
 use crate::guard::{decide_path_common, Facts, GuardDecision};
-use crate::ids::{AllocatedBytes, RootDev};
+use crate::ids::{AllocatedBytes, Identity, RootDev};
 use crate::kind::Kind;
 use crate::outcome::SkipReason;
 use crate::plan::{not_an_item_text, ItemIdentity, OnlyMode, Plan, PlanId, Planned};
@@ -247,11 +248,41 @@ pub fn judge_fresh(
     mount_points: &[PathBuf],
     fc: &FreshCheck<'_>,
 ) -> FreshVerdict {
-    let root_dev = fc
-        .roots
-        .root_of(path)
-        .and_then(|r| fc.fs.lstat(r).ok())
-        .map_or(RootDev(st.ident.dev), |s| RootDev(s.ident.dev));
+    let anchor = explorer_anchor(
+        path,
+        fc.roots.scan_roots(),
+        mount_points.iter().map(PathBuf::as_path),
+    );
+    // No anchor (no mount table): `mark_check` refuses below; the item's own device is only a placeholder.
+    if let Some(a) = anchor {
+        let pseudo = fc.fs.fs_type(a).and_then(crate::roots::pseudo_fs_name);
+        if pseudo.is_some() && !fc.roots.is_scan_root(a) {
+            return FreshVerdict {
+                allowed: Err(SkipReason::ProtectedPath),
+                note: None,
+            };
+        }
+    }
+    // The starting directory's device is what every other directory is compared with: when it cannot be read
+    // now, nothing is. (Without an anchor `mark_check` refuses below; the item's device is only a placeholder.)
+    let root_dev = match anchor {
+        Some(r) => match fc.fs.lstat(r) {
+            Ok(s) => RootDev(s.ident.dev),
+            Err(_) => {
+                return FreshVerdict {
+                    allowed: Err(SkipReason::ProtectedPath),
+                    note: None,
+                };
+            }
+        },
+        None => RootDev(st.ident.dev),
+    };
+    if second_path_to_protected(path, st.ident, fc) {
+        return FreshVerdict {
+            allowed: Err(SkipReason::ProtectedPath),
+            note: None,
+        };
+    }
     let facts = Facts {
         kind: Kind::ExplorerSelection,
         path: path.to_path_buf(),
@@ -296,6 +327,55 @@ pub fn judge_fresh(
                 .then(|| "not a folder: the explorer deletes folders only".to_string()),
         },
     }
+}
+
+/// The identities of the directories on the way to `path` (outermost first, `/` left out), read now with
+/// `lstat`. `None` when one cannot be read: a directory whose parent cannot be read cannot be judged.
+fn ancestor_idents(path: &Path, fs: &dyn Fs) -> Option<Vec<Identity>> {
+    let mut chain: Vec<Identity> = Vec::new();
+    for a in path.ancestors().skip(1) {
+        if a == Path::new("/") {
+            continue;
+        }
+        chain.push(fs.lstat(a).ok()?.ident);
+    }
+    chain.reverse();
+    Some(chain)
+}
+
+/// The same directory under another spelling (a symlinked or bind-mounted `~/.ssh`, a btrfs top-level mount of
+/// the home subvolume): `path` or an ancestor of it has the identity of a secret directory, `path` is a
+/// directory that holds one, or `path` is or holds one of the tool's own directories.
+/// `item` is the identity of `path` itself.
+fn second_path_to_protected(path: &Path, item: Identity, fc: &FreshCheck<'_>) -> bool {
+    let Some(ancestors) = ancestor_idents(path, fc.fs) else {
+        return true;
+    };
+    protected_by_identity(fc.roots, fc.own_state, fc.fs, &ancestors, item)
+}
+
+/// [`RootSet::protected_by_identity`] plus the tool's own state: `item` is, holds, or lies below one of the
+/// `own_state` directories (compared by the identity `fs` reports for them now).
+pub fn protected_by_identity(
+    roots: &RootSet,
+    own_state: &OwnState,
+    fs: &dyn Fs,
+    ancestors: &[Identity],
+    item: Identity,
+) -> bool {
+    if roots.protected_by_identity(ancestors, item) {
+        return true;
+    }
+    own_state.dirs().iter().any(|d| {
+        let Ok(own) = fs.lstat(d) else {
+            return false;
+        };
+        if own.ident == item || ancestors.contains(&own.ident) {
+            return true;
+        }
+        // `item` holds the directory: it is one of the directories above it.
+        ancestor_idents(d, fs).is_some_and(|above| above.contains(&item))
+    })
 }
 
 struct Judged {
@@ -360,6 +440,29 @@ fn shared_of(extents: &dyn ExtentProbe, path: &Path) -> Option<u64> {
         ),
         ExtentAttribution::Unavailable(_) => None,
     }
+}
+
+/// The mount points that hold a mark outside every scan root: where its delete starts (the anchor). Bound into
+/// the plan-id next to the scan roots, so a mount point replaced between the review and the apply changes it.
+pub fn extra_anchors<'a>(
+    roots: &RootSet,
+    marks: impl IntoIterator<Item = &'a Path>,
+    mount_points: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for m in marks {
+        let anchor = explorer_anchor(
+            m,
+            roots.scan_roots(),
+            mount_points.iter().map(PathBuf::as_path),
+        );
+        if let Some(a) = anchor.filter(|a| !roots.is_scan_root(a)) {
+            if !out.iter().any(|o| o == a) {
+                out.push(a.to_path_buf());
+            }
+        }
+    }
+    out
 }
 
 /// The mount table as `mark_check` reads it, and the plain list of mount points.
@@ -479,20 +582,22 @@ pub fn explorer_plan(
             )));
         }
     }
+    let mounts = mount_facts(ctx.probe);
     let mut root_stamps: Vec<RootIdentity> = Vec::new();
-    for r in ctx.roots.scan_roots() {
-        let ident = ctx.fs.lstat(r).map(|st| st.ident).map_err(|_| {
+    let anchors = ctx.roots.scan_roots().iter().cloned().chain(extra_anchors(
+        ctx.roots,
+        selection.only_sorted(),
+        &mounts.1,
+    ));
+    for r in anchors {
+        let ident = ctx.fs.lstat(&r).map(|st| st.ident).map_err(|_| {
             ExplorerPlanError::RootUnreadable(format!(
-                "error: the scan root {} cannot be read now. Nothing was deleted.",
+                "error: the folder {} the delete starts from cannot be read now. Nothing was deleted.",
                 escape_os(r.as_os_str(), false)
             ))
         })?;
-        root_stamps.push(RootIdentity {
-            path: r.clone(),
-            ident,
-        });
+        root_stamps.push(RootIdentity { path: r, ident });
     }
-    let mounts = mount_facts(ctx.probe);
     let mut rows: Vec<ExplorerRow> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut guards: Vec<(PathBuf, Guarded)> = Vec::new();

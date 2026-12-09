@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::allowed::{Allowed, ExplorerScope, ExplorerScopeWrongKind};
 use crate::delete_types::FileKind;
 use crate::delete_types::{AllowedTarget, DeleteError, DeletePolicy, NamePattern};
+use crate::explorer_floor::explorer_floor;
 use crate::ids::{Identity, RootDev};
 use crate::plan::ItemIdentity;
 use crate::roots::RootSet;
@@ -60,7 +61,20 @@ fn matches_pattern(pattern: NamePattern, base: &OsStr) -> bool {
         NamePattern::AgentWorktree => b.starts_with(b"agent-") && b.len() > b"agent-".len(),
         NamePattern::SteamAppId => !b.is_empty() && b.iter().all(u8::is_ascii_digit),
         NamePattern::SteamInstallDir => !b.is_empty() && b[0] != b'.',
+        NamePattern::CargoTargetPart => matches!(
+            b,
+            b"incremental" | b".fingerprint" | b"deps" | b"build" | b"examples"
+        ),
+        NamePattern::CargoHomeEntry => !b.is_empty() && b[0] != b'.',
     }
+}
+
+/// `<project>/target/<profile>/<part>` or `<project>/target/<triple>/<profile>/<part>`: the part's
+/// grandparent (or great-grandparent) is named `target`.
+fn in_cargo_target(target: &Path) -> bool {
+    let named_target = |p: Option<&Path>| p.and_then(Path::file_name) == Some(OsStr::new("target"));
+    let gp = target.parent().and_then(Path::parent);
+    named_target(gp) || named_target(gp.and_then(Path::parent))
 }
 
 impl DeletePolicy {
@@ -118,14 +132,7 @@ impl DeletePolicy {
 
         let permitted = match &self.allowed {
             AllowedTarget::Exact(p) => target == p,
-            AllowedTarget::BelowScanRoot(scope) => {
-                target == scope.path()
-                    && self
-                        .scan_roots
-                        .iter()
-                        .any(|r| components_below(target, r).is_some_and(|d| d >= 1))
-                    && !target.components().any(|c| c.as_os_str() == ".git")
-            }
+            AllowedTarget::BelowScanRoot(scope) => target == scope.path(),
             AllowedTarget::Within {
                 root,
                 name: pattern,
@@ -136,6 +143,10 @@ impl DeletePolicy {
                     .is_ok_and(|rel| rel.components().all(|c| c.as_os_str() != ".git"));
                 let shape = match pattern {
                     NamePattern::SteamInstallDir => depth == Some(1),
+                    NamePattern::CargoHomeEntry => depth == Some(2),
+                    NamePattern::CargoTargetPart => {
+                        depth.is_some_and(|d| d >= 3) && in_cargo_target(target)
+                    }
                     _ => depth.is_some_and(|d| d >= 1),
                 };
                 shape && no_git && matches_pattern(*pattern, name)
@@ -143,6 +154,12 @@ impl DeletePolicy {
         };
         if !permitted {
             return Err(DeleteError::OutsideScope);
+        }
+        // An explorer target may be anywhere except the floor (`explorer_floor`), not only below a scan root.
+        if matches!(self.allowed, AllowedTarget::BelowScanRoot(_))
+            && explorer_floor(target, &self.home).is_some()
+        {
+            return Err(DeleteError::ProtectedPath);
         }
 
         if too_shallow_below_home(target, &self.home) {
@@ -200,6 +217,7 @@ impl DeletePolicy {
             return Err(ForAllowedError::ChangedSincePlan);
         }
         if roots.in_home_chain(seen)
+            || roots.is_extra_secret(scope.path())
             || roots.is_scan_root(scope.path())
             || roots.root_identities().iter().any(|r| r.ident == seen)
         {
@@ -292,13 +310,26 @@ mod explorer_tests {
     fn validate_should_refuse_a_dot_git_component_anywhere_in_the_path() {
         assert_eq!(
             check("/home/u/code/app/.git"),
-            Err(DeleteError::OutsideScope)
+            Err(DeleteError::ProtectedPath)
         );
         assert_eq!(
             check("/home/u/code/.git/hooks"),
-            Err(DeleteError::OutsideScope)
+            Err(DeleteError::ProtectedPath)
         );
         assert_eq!(check("/home/u/code/.gitx"), Ok(()));
+    }
+
+    #[test]
+    fn validate_should_refuse_a_dot_git_component_below_any_path_not_only_below_a_scan_root() {
+        // A `.git` path has no witness (the guard refuses it), so this reaches `validate` only through the
+        // bare scope: the engine's own refusal, whatever the roots and the home are.
+        for t in [
+            "/srv/data/repo/.git/hooks",
+            "/h/a/b/c/code/app/.git/hooks",
+            "/tmp/x/.GIT/y",
+        ] {
+            assert_eq!(check(t), Err(DeleteError::ProtectedPath), "{t}");
+        }
     }
 
     #[test]
@@ -310,10 +341,14 @@ mod explorer_tests {
     }
 
     #[test]
-    fn validate_should_refuse_a_path_outside_every_scan_root() {
-        assert_eq!(check("/home/u/other/app"), Err(DeleteError::OutsideScope));
-        assert_eq!(check("/home/u/codex/app"), Err(DeleteError::OutsideScope));
-        assert_eq!(check("/etc/app"), Err(DeleteError::OutsideScope));
+    fn validate_should_accept_a_path_outside_every_scan_root_and_refuse_the_floor() {
+        assert_eq!(check("/home/u/other/app"), Ok(()));
+        assert_eq!(check("/home/u/codex/app"), Ok(()));
+        assert_eq!(check("/srv/data/old"), Ok(()));
+        assert_eq!(check("/etc/app"), Err(DeleteError::ProtectedPath));
+        assert_eq!(check("/usr/lib/app"), Err(DeleteError::ProtectedPath));
+        assert_eq!(check("/home/u/.ssh/keys"), Err(DeleteError::ProtectedPath));
+        assert_eq!(check("/var/lib/app"), Err(DeleteError::ProtectedPath));
     }
 
     #[test]

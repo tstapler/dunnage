@@ -37,21 +37,37 @@ fn parent(sig: &str, expect_exit: i32) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn safety_apply_should_stop_at_the_next_entry_and_exit_130_When_sigint_arrives_mid_item() {
     parent("INT", 130);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn safety_apply_should_stop_at_the_next_entry_and_exit_143_When_sigterm_arrives_mid_item() {
     parent("TERM", 143);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn safety_apply_should_stop_at_the_next_entry_and_exit_143_When_sighup_arrives_mid_item() {
     parent("HUP", 143);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn safety_apply_should_stop_at_the_next_entry_and_exit_143_When_sigquit_arrives_mid_item() {
     parent("QUIT", 143);
 }
@@ -72,13 +88,17 @@ fn child_signal_mid_apply() {
     let confirmed = ex.confirmed(&[a.clone(), b.clone(), c.clone()]);
     let hits = Arc::new(AtomicUsize::new(0));
     let sig = sig.clone();
+    let base = ex.base.clone();
     let ops = |_: &dunnage_core::ApplyToken| {
         let hits = Arc::clone(&hits);
+        let base = base.clone();
         FaultDirOps::wrap(RealDirOps::confined_to(&ex.base))
             .hook(Event::BeforeUnlinkat, {
                 let sig = sig.clone();
                 move |ctx| {
-                    let in_b2 = ctx.base_abs.to_string_lossy().contains("b2")
+                    // Relative to the fixture: the random tempdir name can itself contain "b2".
+                    let under = ctx.base_abs.strip_prefix(&base).unwrap_or(&ctx.base_abs);
+                    let in_b2 = under.to_string_lossy().contains("b2")
                         || ctx.rel_path.to_string_lossy().contains("b2");
                     if in_b2 && hits.fetch_add(1, Ordering::SeqCst) == 1 {
                         // Delivered to this process; the handler only stores into atomics.
