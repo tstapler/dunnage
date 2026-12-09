@@ -218,3 +218,16 @@ fn settle_should_not_report_stable_When_the_btrfs_counter_cannot_be_read() {
     assert!(!st.stable, "a failed btrfs read must not look settled");
     assert_eq!(st.data_bytes_used, None);
 }
+
+#[test]
+fn settle_should_give_up_early_When_the_counter_stays_unreadable() {
+    let st = settle(
+        || {},
+        || Reading::Failed,
+        Duration::from_secs(30),
+        Duration::from_millis(5),
+    );
+    assert!(!st.stable);
+    assert_eq!(st.samples, 3);
+    assert!(st.waited_ms < 5_000, "waited {} ms", st.waited_ms);
+}

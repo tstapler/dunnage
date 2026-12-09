@@ -1,6 +1,8 @@
 //! `settle`: `syncfs` once, then poll `data.bytes_used` until two equal samples or the timeout (Task 1.2.2b,
 //! ADR-004). btrfs frees space lazily, so a read right after the last delete under-reports the drop; a
-//! timeout returns the last value with `stable: false`, which the summary labels `provisional`.
+//! timeout returns the last value with `stable: false`, which the summary labels `provisional`. A counter that
+//! cannot be read three times running also returns `stable: false` (no value) at once; the summary text
+//! still says "falling" for that case.
 
 use std::fs;
 use std::path::Path;
@@ -19,6 +21,9 @@ pub fn sync_filesystem(path: &Path) {
 
 #[cfg(not(target_os = "linux"))]
 pub fn sync_filesystem(_path: &Path) {}
+
+/// Unreadable this many times in a row, [`settle`] gives up instead of polling until the timeout.
+const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 
 /// One reading of the allocation counter that [`settle`] polls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +46,19 @@ pub fn settle(
     let start = Instant::now();
     let mut samples = 0_u32;
     let mut last: Option<u64> = None;
+    let mut failures = 0_u32;
     loop {
         let reading = read();
         samples += 1;
+        failures = if reading == Reading::Failed {
+            failures + 1
+        } else {
+            0
+        };
+        if failures >= MAX_CONSECUTIVE_FAILURES {
+            // retrying will not help and nobody should wait out the whole timeout for it
+            return settled(false, None, samples, start);
+        }
         let used = match reading {
             Reading::NoCounter => return settled(true, None, samples, start),
             Reading::Value(v) => Some(v),
