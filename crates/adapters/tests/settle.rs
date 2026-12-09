@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dunnage_adapters::settle::settle;
+use dunnage_adapters::settle::{settle, Reading};
 use dunnage_adapters::space_meter::SysfsAllocSource;
 use dunnage_adapters::RealSpaceMeter;
 use dunnage_core::ports::SpaceMeter;
@@ -90,7 +90,7 @@ fn settle_should_return_without_waiting_for_timeout_When_two_samples_equal() {
         || syncs.set(syncs.get() + 1),
         || {
             reads.set(reads.get() + 1);
-            Some(100)
+            Reading::Value(100)
         },
         Duration::from_secs(30),
         Duration::from_millis(1),
@@ -111,7 +111,7 @@ fn settle_should_return_last_value_and_note_did_not_stabilise_When_counter_keeps
         || {},
         || {
             next.set(next.get() - 10);
-            Some(next.get() + 10)
+            Reading::Value(next.get() + 10)
         },
         Duration::from_millis(400), // wide enough that a loaded runner's coarse sleeps still give 3 samples
         Duration::from_millis(5),
@@ -157,10 +157,64 @@ fn settle_should_not_report_stable_When_only_a_shortened_last_poll_matches() {
                 value.set(value.get() - 1);
                 changed.set(Instant::now());
             }
-            Some(value.get())
+            Reading::Value(value.get())
         },
         Duration::from_millis(350),
         Duration::from_millis(250),
     );
     assert!(!st.stable, "judged stable after {} ms", st.waited_ms);
+}
+
+#[test]
+fn settle_should_not_report_stable_When_every_read_fails() {
+    let st = settle(
+        || {},
+        || Reading::Failed,
+        Duration::from_millis(60),
+        Duration::from_millis(5),
+    );
+    assert!(!st.stable, "an unreadable counter is not a settled one");
+    assert_eq!(st.data_bytes_used, None);
+    assert!(st.samples >= 2);
+}
+
+#[test]
+fn settle_should_not_pair_values_across_a_failed_read() {
+    // 7, fail, 7, fail, 7 ... no two consecutive successful reads, so never stable
+    let n = Cell::new(0_u32);
+    let st = settle(
+        || {},
+        || {
+            n.set(n.get() + 1);
+            if n.get() % 2 == 1 {
+                Reading::Value(7)
+            } else {
+                Reading::Failed
+            }
+        },
+        Duration::from_millis(60),
+        Duration::from_millis(5),
+    );
+    assert!(!st.stable);
+}
+
+#[test]
+fn settle_should_report_stable_with_no_value_When_the_filesystem_has_no_counter() {
+    let st = settle(
+        || {},
+        || Reading::NoCounter,
+        Duration::from_secs(30),
+        Duration::from_millis(1),
+    );
+    assert!(st.stable);
+    assert_eq!(st.data_bytes_used, None);
+}
+
+#[test]
+fn settle_should_not_report_stable_When_the_btrfs_counter_cannot_be_read() {
+    let f = fixture("btrfs", 1_000);
+    fs::remove_dir_all(f.sysfs.join("uuid-1/allocation")).unwrap();
+    let st = meter(&f).settle(&f.root, Duration::from_millis(300));
+    assert!(!st.stable, "a failed btrfs read must not look settled");
+    assert_eq!(st.data_bytes_used, None);
 }
