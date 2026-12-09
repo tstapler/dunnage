@@ -21,7 +21,7 @@ jobs:
 
   release:
     needs: check-release-artifacts
-    uses: tstapler/gha-actions/.github/workflows/rust-bazel-release.yml@48cd9d83b80e53909bbf592ef89525a3175d6515 # main
+    uses: tstapler/gha-actions/.github/workflows/rust-bazel-release.yml@50263b0875fac298dd68e7b013729e3b1ddbf452 # main
     permissions:
       contents: write
     with:

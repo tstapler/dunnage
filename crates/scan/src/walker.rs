@@ -33,7 +33,7 @@ const LINK_SHARDS: usize = 64;
 const RACY_WINDOW_SECS: u64 = 2;
 /// A streaming batch whose oldest event is this old is flushed by the tick thread.
 const FLUSH_AGE: Duration = Duration::from_millis(50);
-/// The tick thread wakes this often (half of `FLUSH_AGE`, so an event waits at most 75 ms, inside the 100 ms bound).
+/// The tick thread wakes this often (half of `FLUSH_AGE`, so an event waits about 75 ms; the flush tests allow 250 ms for slow CI timers).
 const TICK: Duration = Duration::from_millis(25);
 
 /// What the walker needs from `lstat` on a directory.

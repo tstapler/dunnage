@@ -42,7 +42,8 @@ pub fn settle(
         if start.elapsed() >= timeout {
             return settled(false, used, samples, start);
         }
-        thread::sleep(poll.min(timeout.saturating_sub(start.elapsed())));
+        // never shortened to fit `timeout`: reads closer than `poll` can match while the counter still moves
+        thread::sleep(poll);
     }
 }
 
