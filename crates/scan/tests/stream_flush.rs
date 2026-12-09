@@ -110,7 +110,7 @@ fn every_parent_event_should_precede_its_first_child_or_arrive_within_250ms_When
     let root_arrival = load(&arrival, 0);
     let root_wait = root_arrival.saturating_sub(load(&created, 0));
     assert!(
-        root_arrival <= first_child || root_wait <= BOUND.as_nanos() as u64,
+        root_arrival <= first_child || root_wait <= u64::try_from(BOUND.as_nanos()).unwrap(),
         "the parent arrived {root_wait} ns after it was created and after its first child"
     );
     assert!(
