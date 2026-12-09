@@ -7,6 +7,7 @@
 mod common;
 mod explore_pty_rig;
 
+use expectrl::Expect;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -306,7 +307,7 @@ fn sigterm_sighup_and_sigquit_mid_scan_should_all_exit_143() {
 const SCAN_DONE: &str = "SCAN D";
 
 struct Pty {
-    session: expectrl::Session,
+    session: expectrl::session::OsSession,
     seen: Vec<u8>,
 }
 

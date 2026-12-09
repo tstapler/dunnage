@@ -3,6 +3,7 @@
 //! `explore_pty.rs`, `explore_delete_pty.rs` and `explore_fulldisk.rs`. The binary runs under the fixture
 //! environment of `Fixture::command_for`, in a shell that saves `stty -a` before it and after it.
 
+use expectrl::Expect;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,7 +31,7 @@ pub fn count(hay: &[u8], needle: &[u8]) -> usize {
 }
 
 pub struct Pty {
-    pub session: expectrl::Session,
+    pub session: expectrl::session::OsSession,
     pub seen: Vec<u8>,
     /// `before`, `after` and `pid` live here, outside the fixture HOME.
     pub dir: PathBuf,
