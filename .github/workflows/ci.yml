@@ -10,6 +10,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # started by dependabot-repin.yml after it pushes a repin
 
 permissions:
   contents: read
