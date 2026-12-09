@@ -1,0 +1,67 @@
+# Dependabot bumps Cargo.lock but cannot repin cargo-bazel-lock.json, so every cargo PR failed the sync check.
+# This repins it on Dependabot's own cargo branches and pushes the one generated file back (never forced).
+# pull_request_target because a Dependabot-triggered pull_request run gets a read-only token. It runs the branch's
+# scripts/bazel.sh with a write token, which is why it is limited to Dependabot's actor and same-repo branches.
+name: Dependabot repin
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    paths: [Cargo.toml, Cargo.lock, "crates/**/Cargo.toml"]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: dependabot-repin-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  DC_BAZEL_PLAIN: "1"
+
+jobs:
+  repin:
+    # The push below is by github-actions[bot], so its own synchronize event fails this guard: no loop.
+    if: >-
+      github.actor == 'dependabot[bot]'
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          # the write token reaches only the push step, not the fetch that runs crate and branch code
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.1
+          components: clippy, rustfmt
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          disk-cache: repin
+          repository-cache: true
+          cache-save: false
+      - name: Repin cargo-bazel-lock.json
+        run: CARGO_BAZEL_REPIN=1 scripts/bazel.sh build --nobuild //crates/cli:cli_ts
+      - name: Push the repin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # an unforced push: it fails if the branch moved since the SHA checked out above
+          changed=$( { git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)
+          [ -n "$changed" ] || { echo "lock already matches Cargo.lock"; exit 0; }
+          if [ "$changed" != "cargo-bazel-lock.json" ]; then
+            echo "::error::repin touched more than cargo-bazel-lock.json; not pushing:"; printf '%s\n' "$changed"; exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add cargo-bazel-lock.json
+          git commit -m "chore(deps): repin cargo-bazel-lock.json"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:$HEAD_REF"
+          # a push made with GITHUB_TOKEN starts no workflows, so start the gate on the new head
+          gh workflow run ci.yml --ref "$HEAD_REF"
