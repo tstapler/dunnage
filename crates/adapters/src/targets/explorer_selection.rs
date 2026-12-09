@@ -4,9 +4,11 @@
 //! It has no discovery of its own: the marks are the items. Everything a delete trusts is read again at apply
 //! time and compared with what the owner reviewed:
 //!
-//! - the scan roots are the ones `RootSet::resolve_on` gave *now*; the longest root that holds the path is
-//!   used, and its `(dev, ino)` must equal the one in the reviewed plan (the open root is compared with the
-//!   *planned* identity, never with a fresh read of itself, which would be circular, review C8);
+//! - the directory the delete starts from is the longest scan root that holds the path, else the mount point
+//!   that does (`explorer_anchor`, from the mount table read now); its `(dev, ino)` must equal the one in the
+//!   reviewed plan (the open directory is compared with the *planned* identity, never with a fresh read of
+//!   itself, which would be circular, review C8). A path may be anywhere off the explorer's floor;
+//!   `explorer_floor` is checked again by the guard and by the engine's `validate`;
 //! - rules M1 to M5 run again against fresh `lstat` and mount data (`judge_fresh`), and the `DeletePolicy` is
 //!   built only from the resulting `Allowed` witness (`DeletePolicy::for_allowed_roots`);
 //! - the parent chain is opened fd by fd from the root with `O_NOFOLLOW`, the final entry is `fstat`ed and
@@ -24,11 +26,12 @@ use std::sync::Mutex;
 use dunnage_core::delete_types::FileKind;
 use dunnage_core::explore::confirm::ReviewedItem;
 use dunnage_core::explore::mark_check::OwnState;
-use dunnage_core::explorer_plan::{judge_fresh, mount_facts, FreshCheck};
+use dunnage_core::explorer_floor::explorer_anchor;
+use dunnage_core::explorer_plan::{judge_fresh, mount_facts, protected_by_identity, FreshCheck};
 use dunnage_core::floor_rule::ForAllowedError;
 use dunnage_core::plan::ItemIdentity;
 use dunnage_core::ports::Env;
-use dunnage_core::roots::{strictly_below, RootIdentity, RootSet};
+use dunnage_core::roots::{RootIdentity, RootSet};
 use dunnage_core::selector::Selection;
 use dunnage_core::target::{Guarded, Target};
 use dunnage_core::{
@@ -38,7 +41,7 @@ use dunnage_core::{
 };
 
 use crate::delete_tree;
-use crate::dirops::{open_parent, open_verified_root, DirOps};
+use crate::dirops::{open_parent, open_verified_root, DirOps, VerifiedRoot};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -112,37 +115,64 @@ impl<D: DirOps> ExplorerSelectionTarget<D> {
             .map(|i| i.identity)
     }
 
-    /// The longest scan root that holds `path` and the identity the plan recorded for it. `IdentityChanged`
-    /// when the root is not in the plan or the root now resolves to another directory.
-    fn root_of(&self, path: &Path) -> Result<(PathBuf, Identity), SkipReason> {
-        let Some(root) = self.roots.root_of(path) else {
-            // A planned root that held the path no longer resolves to a root (replaced by a symlink or moved):
-            // that is a change since the plan, not a path outside every root.
-            let was_planned = self
-                .reviewed_roots
-                .iter()
-                .any(|r| strictly_below(&r.path, path));
-            return Err(if was_planned {
-                SkipReason::IdentityChanged
-            } else {
-                SkipReason::OutsideRoot
-            });
+    /// The directory the delete of `path` starts from (the longest scan root that holds it, else the mount point
+    /// that does) and the identity the plan recorded for it. `IdentityChanged` when that directory is not in the
+    /// plan or now resolves to another directory; `OutsideRoot` when nothing holds the path (no mount table).
+    fn root_of(&self, path: &Path, env: &Env) -> Result<(PathBuf, Identity), SkipReason> {
+        let (_, mount_points) = mount_facts(env.probe);
+        let Some(root) = explorer_anchor(
+            path,
+            self.roots.scan_roots(),
+            mount_points.iter().map(PathBuf::as_path),
+        ) else {
+            return Err(SkipReason::OutsideRoot);
         };
         let planned = self
             .reviewed_roots
             .iter()
             .find(|r| r.path == root)
             .ok_or(SkipReason::IdentityChanged)?;
-        let fresh = self
-            .roots
-            .root_identities()
-            .iter()
-            .find(|r| r.path == root)
-            .ok_or(SkipReason::IdentityChanged)?;
-        if fresh.ident != planned.ident {
+        let fresh = match self.roots.root_identities().iter().find(|r| r.path == root) {
+            Some(r) => r.ident,
+            None => {
+                env.fs
+                    .lstat(root)
+                    .map_err(|_| SkipReason::IdentityChanged)?
+                    .ident
+            }
+        };
+        if fresh != planned.ident {
             return Err(SkipReason::IdentityChanged);
         }
         Ok((root.to_path_buf(), planned.ident))
+    }
+
+    /// The `(dev, ino)` of `root` and of each directory below it on the way to `rel_parent`, opened
+    /// component by component with `O_NOFOLLOW` (the walk `open_parent` does again right after).
+    fn chain_idents(
+        &self,
+        root: &VerifiedRoot<D::Dir>,
+        rel_parent: &Path,
+    ) -> Result<Vec<Identity>, DeleteError> {
+        let fstat = |d: &D::Dir| {
+            self.ops
+                .fstat(d)
+                .map(|st| st.ident)
+                .map_err(|e| crate::dirops::map_open_error(&e))
+        };
+        let mut chain = vec![fstat(root.dir())?];
+        let mut cur: Option<D::Dir> = None;
+        for c in rel_parent.components() {
+            let next = {
+                let from = cur.as_ref().unwrap_or_else(|| root.dir());
+                self.ops
+                    .open_dir(from, c.as_os_str())
+                    .map_err(|e| crate::dirops::map_open_error(&e))?
+            };
+            chain.push(fstat(&next)?);
+            cur = Some(next);
+        }
+        Ok(chain)
     }
 
     /// The full, fresh decision for `c`: planned, root unchanged, same thing behind the path, rules M1 to M5.
@@ -151,7 +181,7 @@ impl<D: DirOps> ExplorerSelectionTarget<D> {
             return Err(SkipReason::OutsideRoot);
         };
         let planned = self.planned(path).ok_or(SkipReason::OutsideRoot)?;
-        self.root_of(path)?;
+        self.root_of(path, env)?;
         let st = env.fs.lstat(path).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR) {
                 SkipReason::IdentityChanged
@@ -159,7 +189,7 @@ impl<D: DirOps> ExplorerSelectionTarget<D> {
                 SkipReason::ProtectedPath
             }
         })?;
-        if ItemIdentity::of(&st) != planned {
+        if !planned.still_matches(&ItemIdentity::of(&st)) {
             return Err(SkipReason::IdentityChanged);
         }
         let (mounts, mount_points) = mount_facts(env.probe);
@@ -174,12 +204,13 @@ impl<D: DirOps> ExplorerSelectionTarget<D> {
     fn remove(
         &self,
         allowed: &Allowed,
+        env: &Env,
         planned: ItemIdentity,
         abort: &AbortFlag,
         proof: &ApplyToken,
     ) -> Result<Freed, DeleteFailure> {
         let path = allowed.path();
-        let (base, base_id) = self.root_of(path).map_err(|_| {
+        let (base, base_id) = self.root_of(path, env).map_err(|_| {
             // The caller already checked the root; a change since then is a change.
             failure(DeleteError::IdentityMismatch)
         })?;
@@ -191,7 +222,20 @@ impl<D: DirOps> ExplorerSelectionTarget<D> {
             .and_then(|p| p.strip_prefix(&base).ok())
             .ok_or_else(|| failure(DeleteError::OutsideScope))?;
         let root = open_verified_root(&self.ops, &base, base_id).map_err(failure)?;
+        // The identity of every directory opened on the way down, the starting directory included: a secret
+        // directory or the tool's own state reached under another spelling is refused here, by what was
+        // opened, not by what the path says.
+        let chain = self.chain_idents(&root, rel_parent).map_err(failure)?;
         let parent = open_parent(&self.ops, &root, rel_parent).map_err(failure)?;
+        // The walk above and this one are separate: the directory actually used must be the one checked.
+        let parent_id = self
+            .ops
+            .fstat(parent.dir())
+            .map_err(|e| failure(crate::dirops::map_open_error(&e)))?
+            .ident;
+        if chain.last() != Some(&parent_id) {
+            return Err(failure(DeleteError::IdentityMismatch));
+        }
         let opened_root = self
             .ops
             .fstat(root.dir())
@@ -210,7 +254,7 @@ impl<D: DirOps> ExplorerSelectionTarget<D> {
                 failure(DeleteError::Io(e.raw_os_error().unwrap_or(libc::EIO)))
             }
         })?;
-        if ItemIdentity::of(&entry) != planned {
+        if !planned.still_matches(&ItemIdentity::of(&entry)) {
             return Err(failure(DeleteError::IdentityMismatch));
         }
         // The opened directory (not the name) is what must not be `$HOME` or an ancestor of it, whatever
@@ -224,10 +268,12 @@ impl<D: DirOps> ExplorerSelectionTarget<D> {
             .fstat(&dir)
             .map_err(|e| failure(crate::dirops::map_open_error(&e)))?;
         drop(dir);
-        if ItemIdentity::of(&opened) != planned {
+        if !planned.still_matches(&ItemIdentity::of(&opened)) {
             return Err(failure(DeleteError::IdentityMismatch));
         }
-        if self.roots.in_home_chain(opened.ident) {
+        if self.roots.in_home_chain(opened.ident)
+            || protected_by_identity(&self.roots, &self.own_state, env.fs, &chain, opened.ident)
+        {
             return Err(failure(DeleteError::ProtectedPath));
         }
 
@@ -300,6 +346,6 @@ impl<D: DirOps + 'static> Target for ExplorerSelectionTarget<D> {
             .ok_or_else(|| failure(DeleteError::OutsideScope))?;
         // The run guard's flag is the one the signal handler sets, so a signal stops a large tree at its next
         // entry (review 2, N8).
-        self.remove(&allowed, planned, env.guard.abort_flag(), proof)
+        self.remove(&allowed, env, planned, env.guard.abort_flag(), proof)
     }
 }

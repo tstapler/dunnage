@@ -56,6 +56,10 @@ pub fn decide_path_common(facts: &Facts, roots: &RootSet) -> GuardDecision {
     if roots.in_home_chain(facts.ident) {
         return Skip(SkipReason::ProtectedPath);
     }
+    // An explorer mark may be anywhere the owner may delete, except the floor (`explorer_floor`).
+    if facts.kind == Kind::ExplorerSelection && roots.explorer_floor(path).is_some() {
+        return Skip(SkipReason::ProtectedPath);
+    }
     if !facts.ident.on_dev(facts.root_dev) {
         return Skip(SkipReason::CrossDevice);
     }

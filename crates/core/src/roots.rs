@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::audit_types::RunRoots;
 use crate::delete_types::{AllowedTarget, NamePattern};
 use crate::dirs::Dirs;
+use crate::explorer_floor::{explorer_floor_with, secret_dirs, touches_secret, FloorReason};
 use crate::ids::Identity;
 use crate::kind::Kind;
 use crate::outcome::SkipReason;
@@ -170,6 +171,64 @@ pub struct RootSet {
     root_idents: Vec<RootIdentity>,
     cache_paths: Vec<PathBuf>,
     steam_libraries: Vec<SteamLibraryRoot>,
+    /// `CARGO_HOME` when it names a directory strictly below `$HOME` (default `~/.cargo`); `None` otherwise,
+    /// and then the `cargo-home` kind has no root.
+    cargo_home: Option<PathBuf>,
+    /// The secret directories of `explorer_floor` that exist, by the `(dev, ino)` `canon` reported (it follows
+    /// links): the explorer refuses them, and anything below them, whatever path it is reached by (a symlinked
+    /// `~/.ssh`, a bind mount, a btrfs top-level mount). Resolved once, like `home_chain`.
+    secret_idents: Vec<Identity>,
+    /// The directories strictly between `$HOME` and a secret directory (`~/.local/share` holds
+    /// `~/.local/share/keyrings`), by identity: refused themselves, not what lies below them.
+    holder_idents: Vec<Identity>,
+    /// Secret directories the lexical floor cannot know: where a moved `XDG_*_HOME` puts them and the real
+    /// location of a symlinked one.
+    extra_secrets: Vec<PathBuf>,
+}
+
+struct Protected {
+    secrets: Vec<Identity>,
+    holders: Vec<Identity>,
+    extra: Vec<PathBuf>,
+}
+
+/// The identities of the secret directories that exist below `home`, of the directories that hold them, and the
+/// real location of a symlinked one. A directory that cannot be resolved does not exist as far as this goes.
+fn resolve_secrets(home: &Path, config: &Path, canon: Canon<'_>) -> Protected {
+    // The lexical floor already knows the default spellings; only a moved XDG config home adds to it.
+    let default = secret_dirs(home, None, None);
+    let all = secret_dirs(home, Some(config), None);
+    let mut out = Protected {
+        secrets: Vec::new(),
+        holders: Vec::new(),
+        extra: all
+            .iter()
+            .filter(|s| !default.contains(s))
+            .cloned()
+            .collect(),
+    };
+    for s in all {
+        if let Ok((real, id)) = canon(&s) {
+            if !out.secrets.contains(&id) {
+                out.secrets.push(id);
+            }
+            if real != s && !out.extra.contains(&real) {
+                out.extra.push(real);
+            }
+        }
+        for a in s
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != home && a.starts_with(home))
+        {
+            if let Ok((_, id)) = canon(a) {
+                if !out.holders.contains(&id) {
+                    out.holders.push(id);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Absolute, no `.` or `..`, no empty component, no trailing `/` (except `/` itself). The string-level rule of
@@ -216,6 +275,16 @@ fn pattern_matches(p: NamePattern, rel: &Path) -> bool {
         NamePattern::AgentWorktree => name.strip_prefix("agent-").is_some_and(|s| !s.is_empty()),
         NamePattern::SteamAppId => one_below && name.bytes().all(|b| b.is_ascii_digit()),
         NamePattern::SteamInstallDir => one_below && !name.starts_with('.'),
+        NamePattern::CargoHomeEntry => rel.iter().count() == 2 && !name.starts_with('.'),
+        NamePattern::CargoTargetPart => {
+            let comps: Vec<&std::ffi::OsStr> = rel.iter().collect();
+            let n = comps.len();
+            let target_at = |back: usize| n > back && comps[n - 1 - back] == "target";
+            matches!(
+                name,
+                "incremental" | ".fingerprint" | "deps" | "build" | "examples"
+            ) && (target_at(2) || target_at(3))
+        }
     }
 }
 
@@ -318,6 +387,8 @@ impl RootSet {
             }
         }
         let cache_paths = CACHE_PATHS.iter().map(|p| home.join(p)).collect();
+        let cargo_home = Some(home.join(".cargo"));
+        let protected = resolve_secrets(&home, &dirs.config, canon);
         Ok(RootSet {
             home,
             home_id,
@@ -326,7 +397,61 @@ impl RootSet {
             root_idents,
             cache_paths,
             steam_libraries: Vec::new(),
+            cargo_home,
+            secret_idents: protected.secrets,
+            holder_idents: protected.holders,
+            extra_secrets: protected.extra,
         })
+    }
+
+    /// Adds where `XDG_DATA_HOME` puts the keyring and gnupg directories when it is a clean path strictly
+    /// below `$HOME` (lexical only; the default `~/.local/share` is always covered). Anything else is ignored.
+    #[must_use]
+    pub fn with_xdg_data_home(mut self, data_home: Option<&Path>) -> RootSet {
+        for s in secret_dirs(&self.home, None, data_home) {
+            if !self.extra_secrets.contains(&s) {
+                self.extra_secrets.push(s);
+            }
+        }
+        self
+    }
+
+    /// `explorer_floor` for this machine: the lexical floor plus the secret directories this root set knows
+    /// about (a moved `XDG_*_HOME`, the real location of a symlinked secret directory).
+    pub fn explorer_floor(&self, path: &Path) -> Option<FloorReason> {
+        explorer_floor_with(path, &self.home, &self.extra_secrets)
+    }
+
+    /// `path` is, is below or holds a secret directory that only this root set knows (not the lexical floor).
+    pub fn is_extra_secret(&self, path: &Path) -> bool {
+        self.extra_secrets.iter().any(|s| touches_secret(path, s))
+    }
+
+    /// `true` when `item` is a secret directory or what holds one, or one of `ancestors` (the identities of the
+    /// directories on the way to it) is a secret directory: the same directory under another spelling.
+    pub fn protected_by_identity(&self, ancestors: &[Identity], item: Identity) -> bool {
+        self.secret_idents
+            .iter()
+            .any(|s| *s == item || ancestors.contains(s))
+            || self.holder_idents.contains(&item)
+    }
+
+    /// Points the `cargo-home` kind at `CARGO_HOME`. Accepted only when it is lexically clean and strictly
+    /// below `$HOME` (like a tool-reported cache dir); anything else leaves the kind with no root, so a
+    /// `CARGO_HOME=/` or `CARGO_HOME=$HOME` can never widen what may be deleted. `None` restores `~/.cargo`.
+    #[must_use]
+    pub fn with_cargo_home(mut self, reported: Option<&Path>) -> RootSet {
+        self.cargo_home = match reported {
+            None => Some(self.home.join(".cargo")),
+            Some(p) if lexically_clean(p) && strictly_below(&self.home, p) => Some(p.to_path_buf()),
+            Some(_) => None,
+        };
+        self
+    }
+
+    /// The directory the `cargo-home` kind works below.
+    pub fn cargo_home(&self) -> Option<&Path> {
+        self.cargo_home.as_deref()
     }
 
     #[must_use]
@@ -429,6 +554,16 @@ impl RootSet {
                 .collect(),
             Kind::NodeModules => within(&self.scan_roots, NamePattern::NodeModules),
             Kind::CargoTarget => within(&self.scan_roots, NamePattern::CargoTarget),
+            Kind::CargoArtifact => within(&self.scan_roots, NamePattern::CargoTargetPart),
+            Kind::CargoHome => self
+                .cargo_home
+                .iter()
+                .flat_map(|ch| [ch.join("registry").join("src"), ch.join("git").join("checkouts")])
+                .map(|root| AllowedTarget::Within {
+                    root,
+                    name: NamePattern::CargoHomeEntry,
+                })
+                .collect(),
             Kind::Worktree => within(&self.scan_roots, NamePattern::AgentWorktree),
             Kind::SteamPrefix => steam("compatdata", NamePattern::SteamAppId),
             Kind::SteamShaderCache => steam("shadercache", NamePattern::SteamAppId),
@@ -438,7 +573,7 @@ impl RootSet {
             | Kind::DockerVolume
             | Kind::BtrfsBalance
             | Kind::BtrfsTrim
-            // The explorer's marks are checked by `admits` (any path strictly below a scan root); the
+            // The explorer's marks are checked by `admits` (any path off the `explorer_floor`); the
             // frozen `NamePattern` has no "any name" pattern, so the apply path of Story 6.6.3 adds its own.
             | Kind::ExplorerSelection => Vec::new(),
             // The test-only target names its own `Exact` paths per item.
@@ -455,7 +590,7 @@ impl RootSet {
             return false;
         }
         if kind == Kind::ExplorerSelection {
-            return self.scan_roots.iter().any(|r| strictly_below(r, path));
+            return self.explorer_floor(path).is_none();
         }
         self.allowed(kind).iter().any(|t| match t {
             AllowedTarget::Exact(p) => p == path,

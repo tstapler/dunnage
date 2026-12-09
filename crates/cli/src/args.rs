@@ -84,6 +84,10 @@ pub struct Cli {
     #[arg(long, value_name = "N")]
     pub keep_newest: Option<u32>,
 
+    /// Offer only the parts of cargo profiles with this name, e.g. debug, to keep release (repeatable; needs build-dirs)
+    #[arg(long, value_name = "NAME")]
+    pub cargo_profile: Vec<String>,
+
     /// Worker threads for deletes
     #[arg(long, value_name = "N", default_value_t = dunnage_core::executor::DEFAULT_JOBS)]
     pub jobs: usize,
@@ -190,8 +194,9 @@ Use --text with a screen reader.
 
 Browse where the disk space went. On a terminal this opens an interactive explorer; on a pipe, with
 --text or with --json it prints the same numbers as plain text or one JSON document. The scan stays on one
-filesystem (other filesystems show as 'x' rows). PATH only chooses what is displayed; items can be marked
-only below the folders the cleaner may touch (the 'roots' of config.toml).";
+filesystem (other filesystems show as 'x' rows). PATH only chooses what is displayed; any folder you may delete
+can be marked, except the hard floor (system folders, your home folder and the folders directly in it, ~/.ssh,
+~/.gnupg, 1Password, .git, mount points); a refusal says why.";
 
 const EXPLORE_AFTER_HELP: &str = "\
 Exit codes: 0 ok, 2 a PATH does not exist or is unreadable, 64 usage, 74 the terminal cannot be set up,
@@ -295,7 +300,7 @@ pub enum ExploreSortArg {
 pub struct ExploreArgs {
     /// Directories to show (default: /); same as repeated --root
     pub paths: Vec<PathBuf>,
-    /// Same as a PATH: what is displayed and scanned, never a folder the cleaner may touch
+    /// Same as a PATH: what is displayed and scanned; the cleaner's folders are the 'roots' of config.toml
     #[arg(long = "root", value_name = "PATH")]
     pub root: Vec<PathBuf>,
     /// Walker threads (default: the number of CPUs, at most 16)
@@ -661,6 +666,7 @@ impl Cli {
         }
         sel.min_size_bytes = self.min_size;
         sel.keep_newest = self.keep_newest;
+        sel.cargo_profiles.clone_from(&self.cargo_profile);
         sel.docker_volumes = self.docker_volumes.map(|v| match v {
             VolumeClass::Anonymous => DockerVolumes::Anonymous,
             VolumeClass::Named => DockerVolumes::Named,

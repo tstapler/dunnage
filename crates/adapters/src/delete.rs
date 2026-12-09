@@ -7,7 +7,8 @@
 //! #[derive(Debug, Clone, PartialEq, Eq)]
 //! pub struct StatInfo { pub ident: Identity, pub kind: FileKind, pub mode: u32, pub nlink: u64,
 //!                       pub blocks: u64 /* 512-byte units */, pub size: u64,
-//!                       pub mtime_secs: i64, pub mtime_nsec: u32, pub mnt_id: Option<u64> }
+//!                       pub mtime_secs: i64, pub mtime_nsec: u32, pub mnt_id: Option<u64>,
+//!                       pub btime: Option<BirthTime> /* None where the filesystem has no birth time */ }
 //! #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 //! pub enum FileKind { Dir, File, Symlink, Fifo, Socket, CharDev, BlockDev, Other }
 //! #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,8 @@
 //! // home, home_id and the scan roots come from the RootSet; the planned ItemIdentity must equal the witness's) is the constructor of that policy.
 //! // `delete_tree` refuses a BelowScanRoot policy whose scope identity differs from `expect` (IdentityMismatch). `DeletePolicy::for_allowed` is the earlier,
 //! // looser constructor, kept only until the pinned suites move to `for_allowed_roots`.
+//! // explore-mark-anywhere: `BelowScanRoot` no longer means below a scan root. `DeletePolicy::validate` accepts the one path of its scope
+//! // when it is off `dunnage_core::explorer_floor::explorer_floor` (system trees, $HOME and ancestors, secrets, `.git`, ...); no signature changes.
 //!
 //! // adapters::dirops
 //! pub const DELETE_BATCH: usize = 1024;   // max subdirectory names a delete_tree level buffers; non-directories are unlinked as they stream

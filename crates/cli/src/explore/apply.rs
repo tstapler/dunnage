@@ -14,9 +14,9 @@
 //! 6. `mint`           : the capability, as late as possible: every refusal above leaves none in existence
 //! 7. `execute`        : per item: M1 to M5 again, fd-relative open, `fstat` against the planned identity,
 //!    `intent`, `delete_tree`, `result`
-//! 8. `settle`, 9. `run_end`
+//! 8. `run_end`, 9. `settle` (skipped once the abort flag is set)
 //!
-//! Steps 2, 3, 4 (`run_start`), 7 and 9 are the cleaner's `run_lock`, `audit_open`, `execute`
+//! Steps 2, 3, 4 (`run_start`), 7 and 8 are the cleaner's `run_lock`, `audit_open`, `execute`
 //! and `run_end` of `wiring/compose.rs:1-8` and run the same ports; step 1 is the explorer's form of the
 //! cleaner's `plan_id_gate` (the same `destructive_gate`). The cleaner's `parse_args`, `kind_availability`,
 //! `unclean_notice`, `marker`, `ensure_reserves`, `starvation_preflight`, `header_rest`, `summary` and `closing`
@@ -36,11 +36,13 @@ use dunnage_core::audit_types::{ConfirmedItem, ExplorerConfirm};
 use dunnage_core::explore::confirm::{ConfirmedPlan, ReviewedPlan};
 use dunnage_core::explore::mark_check::OwnState;
 use dunnage_core::explore::msg::{DeleteItemOutcome, DeleteItemResult, DeleteMsg, DeleteSummary};
+use dunnage_core::explorer_floor::explorer_floor;
+use dunnage_core::explorer_plan::{extra_anchors, mount_facts};
 use dunnage_core::explorer_plan::{measure_attributed, TreeSizer};
 use dunnage_core::plan::{check_plan_id, ExplorerGateRefusal, ItemIdentity, PlanId};
 use dunnage_core::plan_state::{BuildInfo, SaveOutcome};
 use dunnage_core::ports::{Env, ExtentProbe};
-use dunnage_core::roots::{strictly_below, RootSet};
+use dunnage_core::roots::{strictly_below, RootIdentity, RootSet};
 use dunnage_core::selector::Selection;
 use dunnage_core::target::{Guarded, Target};
 use dunnage_core::{
@@ -424,17 +426,12 @@ fn sequence<D: DirOps + 'static>(
     }
 
     trace.push("remeasure");
-    // Only items strictly below a reviewed scan root are walked: a path the guards will refuse (a root, `$HOME`,
-    // `/`) must not cost a walk of the tree above it first.
+    // Only items off the floor are walked: a path the guards will refuse (`$HOME`, `/`, a system directory)
+    // must not cost a walk of the tree above it first.
     let now_bytes: u64 = reviewed
         .items()
         .iter()
-        .filter(|i| {
-            reviewed
-                .roots()
-                .iter()
-                .any(|r| strictly_below(&r.path, &i.path))
-        })
+        .filter(|i| explorer_floor(&i.path, &env.dirs.home).is_none())
         .map(|i| measure_attributed(&i.path, w.sizer, w.extents).unwrap_or(0))
         .sum();
     if grew_too_much(confirmed_bytes, now_bytes) {
@@ -496,10 +493,6 @@ fn sequence<D: DirOps + 'static>(
         pause_unless_aborted(env);
     }
 
-    trace.push("settle");
-    let meter = env.dirs.home.as_path();
-    let _ = env.space.settle(meter, Duration::from_secs(30));
-
     trace.push("run_end");
     // A signal or Esc that arrived after the last item finished interrupted nothing.
     let stopped_early = books
@@ -528,6 +521,14 @@ fn sequence<D: DirOps + 'static>(
         .run_end(&end_record(env, &w.run_id, bytes, interrupted, None))
         .err()
         .map(|e| e.raw_os_error().unwrap_or(5));
+    // After `run_end`: `syncfs` can outlast the loop's abort wait, and a signal must not lose the closing line.
+    // Nothing reads the result, so a run that is being stopped skips the wait.
+    trace.push("settle");
+    if !env.guard.abort_flag().is_set() {
+        let _ = env
+            .space
+            .settle(env.dirs.home.as_path(), Duration::from_secs(30));
+    }
     let any_error = books
         .outcomes
         .iter()
@@ -582,10 +583,23 @@ fn fresh_plan_id<D: DirOps>(
         let st = env.fs.lstat(&item.path).ok()?;
         fresh.push((item.path.as_path(), ItemIdentity::of(&st)));
     }
-    let roots = match (w.resolve_roots)() {
-        Ok(set) => set.root_identities().to_vec(),
+    let mut roots = match (w.resolve_roots)() {
+        Ok(set) => {
+            let (_, mount_points) = mount_facts(env.probe);
+            let paths = reviewed.items().iter().map(|i| i.path.as_path());
+            let mut roots = set.root_identities().to_vec();
+            for anchor in extra_anchors(&set, paths, &mount_points) {
+                let ident = env.fs.lstat(&anchor).ok()?.ident;
+                roots.push(RootIdentity {
+                    path: anchor,
+                    ident,
+                });
+            }
+            roots
+        }
         Err(_) => reviewed.roots().to_vec(),
     };
+    roots.dedup_by(|a, b| a.path == b.path);
     Some(PlanId::for_explorer(fresh, &roots))
 }
 

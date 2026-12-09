@@ -30,8 +30,8 @@ const ORDER: [&str; 10] = [
     "resolve_roots",
     "mint",
     "execute",
-    "settle",
     "run_end",
+    "settle",
 ];
 
 fn two_marks(ex: &Ex) -> (PathBuf, PathBuf) {
@@ -85,6 +85,10 @@ fn assert_gate_refused(ex: &Ex, ran: &Ran) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn safety_apply_should_delete_only_the_reviewed_directories_in_the_documented_order_When_nothing_changed(
 ) {
     let ex = Ex::new();
@@ -295,6 +299,10 @@ fn grew_too_much_should_refuse_more_than_ten_percent_or_one_gib_and_nothing_less
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn apply_should_delete_When_the_tree_grew_by_less_than_the_bound() {
     let ex = Ex::new();
     let (a, _) = two_marks(&ex);
@@ -373,6 +381,10 @@ fn symlink_swap_case(after_gate: bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn safety_apply_should_skip_an_item_that_became_a_symlink_to_a_directory_that_must_stay() {
     symlink_swap_case(true);
 }
@@ -388,10 +400,22 @@ fn recreated_case(after_gate: bool) {
     let confirmed = ex.confirmed(&[a.clone()]);
     let (victim, decoy) = (a.clone(), ex.p("decoy"));
     let swap = move || {
+        use std::os::unix::fs::MetadataExt;
+        let old_ino = std::fs::metadata(&victim).unwrap().ino();
         std::fs::remove_dir_all(&victim).unwrap();
-        // Occupy the freed inode number elsewhere so the new directory cannot get the old one back.
         std::fs::create_dir_all(&decoy).unwrap();
         std::fs::write(decoy.join("f0"), [0u8; 10]).unwrap();
+        // ext4 reuses a freed inode number at once, and the birth time only differs once the kernel's coarse
+        // clock ticks (a few ms): park directories that got the old number until the new victim gets a
+        // different one, so this test stays deterministic (the birth-time check has its own tests in
+        // explore_target.rs and item_identity_btime.rs).
+        for n in 0..10_000 {
+            std::fs::create_dir(&victim).unwrap();
+            if std::fs::metadata(&victim).unwrap().ino() != old_ino {
+                break;
+            }
+            std::fs::rename(&victim, decoy.join(format!("held{n}"))).unwrap();
+        }
         std::fs::create_dir_all(victim.join("precious")).unwrap();
         std::fs::write(victim.join("precious/data"), b"new life").unwrap();
     };
@@ -623,6 +647,10 @@ fn safety_apply_should_skip_an_item_that_is_now_inside_the_tools_own_state_M5_ag
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn safety_apply_should_leave_an_intent_with_a_result_and_a_run_end_When_the_abort_is_raised_inside_the_second_item(
 ) {
     let ex = Ex::new();
@@ -743,6 +771,10 @@ fn the_explorer_apply_should_share_named_steps_with_the_cleaner_and_keep_their_r
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn apply_should_send_progress_item_and_done_messages_in_order_to_the_loop() {
     use dunnage_core::explore::msg::{DeleteItemOutcome, DeleteMsg, DeleteSummary};
     let ex = Ex::new();
@@ -817,6 +849,10 @@ fn explorer_run_refuse_should_send_the_text_to_the_loop() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn apply_should_leave_no_measured_bytes_on_a_skipped_item_and_some_on_a_removed_one() {
     let ex = Ex::new();
     let (a, b) = two_marks(&ex);
@@ -863,6 +899,10 @@ fn apply_should_record_the_reviewed_scan_roots_in_run_start() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn apply_should_report_interrupted_When_the_abort_stops_the_last_item_part_way() {
     let ex = Ex::new();
     let only = ex.tree("app/only", 6, 300);
@@ -901,6 +941,10 @@ fn apply_should_report_interrupted_When_the_abort_stops_the_last_item_part_way()
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
 fn apply_should_not_report_interrupted_When_the_abort_arrives_after_the_last_item() {
     let ex = Ex::new();
     let only = ex.tree("app/only", 2, 300);
@@ -926,6 +970,7 @@ fn fake_id() -> dunnage_core::plan::ItemIdentity {
         dev: 1,
         ino: 1,
         kind: dunnage_core::FileKind::Dir,
+        btime: None,
     }
 }
 
@@ -959,4 +1004,103 @@ fn safety_apply_should_refuse_a_forged_set_over_the_mark_limits_or_with_one_mark
         assert_eq!(manifest(&ex.code), before, "{what}");
     }
     assert!(ex.audit.records().is_empty());
+}
+
+/// A directory that is outside the one configured scan root (`hhh/code`): `base/outside/<rel>`.
+fn outside_tree(ex: &Ex, rel: &str) -> PathBuf {
+    let d = ex.p("outside").join(rel);
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("f"), vec![b'x'; 4000]).unwrap();
+    std::fs::write(d.join("sub/g"), vec![b'y'; 4000]).unwrap();
+    d
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
+fn safety_apply_should_delete_a_reviewed_directory_outside_every_scan_root_and_nothing_beside_it() {
+    let ex = Ex::new();
+    let a = outside_tree(&ex, "app/dist");
+    let keep = outside_tree(&ex, "app/keep");
+    let in_root = ex.tree("app/dist", 1, 100);
+    let (keep_before, root_before) = (manifest(&keep), manifest(&in_root));
+    let reviewed = ex.review(&[a.clone()]);
+    // The delete starts from the mount point that holds the folder, and the plan binds its identity.
+    assert!(
+        reviewed
+            .roots()
+            .iter()
+            .any(|r| a.starts_with(&r.path) && r.path != ex.code),
+        "{:?}",
+        reviewed.roots()
+    );
+    let ran = ex.run(Ex::confirm(reviewed), ex.confined_ops());
+    assert_eq!(ran.steps, ORDER);
+    assert_eq!(ran.report.exit, 0, "{:?}", ran.report);
+    assert!(!a.exists(), "the reviewed folder is gone");
+    assert_eq!(manifest(&keep), keep_before);
+    assert_eq!(manifest(&in_root), root_before);
+    assert_eq!(result_statuses(&ex), [Status::Removed]);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
+fn safety_apply_should_skip_a_forged_floor_path_and_keep_everything_When_the_plan_lists_one() {
+    let ex = Ex::new();
+    let ssh = ex.home.join(".ssh/keys");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::write(ssh.join("id"), b"key").unwrap();
+    let docs = ex.home.join("Documents");
+    std::fs::create_dir_all(docs.join("x")).unwrap();
+    let before = (manifest(&ssh), manifest(&docs));
+    for p in [ssh.clone(), docs.clone()] {
+        let ran = ex.run(
+            Ex::confirm(ex.forge(&[(p.clone(), None)])),
+            ex.confined_ops(),
+        );
+        assert_eq!(ran.report.exit, 0, "{p:?}: {:?}", ran.report);
+        assert!(
+            matches!(
+                result_statuses(&ex).last(),
+                Some(Status::Skipped(SkipReason::ProtectedPath))
+            ),
+            "{p:?}: {:?}",
+            result_statuses(&ex)
+        );
+    }
+    assert_eq!((manifest(&ssh), manifest(&docs)), before);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "explorer delete fails closed without the kernel mount id (statx STATX_MNT_ID): Linux only"
+)]
+fn safety_apply_should_skip_an_outside_root_directory_that_became_a_symlink_after_the_gate() {
+    let ex = Ex::new();
+    let a = outside_tree(&ex, "app/dist");
+    let precious = outside_tree(&ex, "precious");
+    let precious_before = manifest(&precious);
+    let confirmed = ex.confirmed(&[a.clone()]);
+    let (a2, p2) = (a.clone(), precious.clone());
+    run_swapped(
+        &ex,
+        confirmed,
+        move || {
+            std::fs::rename(&a2, a2.with_file_name("moved")).unwrap();
+            std::os::unix::fs::symlink(&p2, &a2).unwrap();
+        },
+        true,
+    );
+    assert_eq!(
+        result_statuses(&ex),
+        [Status::Skipped(SkipReason::IdentityChanged)]
+    );
+    assert_eq!(manifest(&precious), precious_before);
+    assert!(a.symlink_metadata().unwrap().file_type().is_symlink());
 }

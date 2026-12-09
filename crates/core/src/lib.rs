@@ -16,6 +16,7 @@ pub mod docker;
 pub mod escape;
 pub mod executor;
 pub mod explore;
+pub mod explorer_floor;
 pub mod explorer_plan;
 pub mod flavor;
 pub mod floor_rule;
@@ -54,8 +55,9 @@ pub use cache_targets::{
 #[cfg(feature = "test-support")]
 pub use candidate::FixtureFacts;
 pub use candidate::{
-    BtrfsFacts, BuildDirFacts, BuildDirFlavor, CacheFacts, Candidate, DockerFacts, ExplorerFacts,
-    KindFacts, Locator, SteamFacts, WorktreeFacts, CANDIDATE_SCHEMA,
+    BtrfsFacts, BuildDirFacts, BuildDirFlavor, CacheFacts, Candidate, CargoHomeArea,
+    CargoHomeFacts, CargoPart, CargoPartFacts, DockerFacts, ExplorerFacts, KindFacts, Locator,
+    SteamFacts, WorktreeFacts, CANDIDATE_SCHEMA,
 };
 pub use delete_types::{
     first_line_capped, AbortFlag, AllowedTarget, DeleteError, DeleteFailure, DeletePolicy,
@@ -63,7 +65,9 @@ pub use delete_types::{
 };
 pub use dirs::Dirs;
 pub use flavor::{build_flavor, explore_delete_delay_ms, explore_panic_at, explore_plan_delay_ms};
-pub use ids::{AllocatedBytes, AppId, ApparentBytes, CandidateId, DockerId, Identity, RootDev};
+pub use ids::{
+    AllocatedBytes, AppId, ApparentBytes, BirthTime, CandidateId, DockerId, Identity, RootDev,
+};
 pub use kind::{selector_of, Kind, Risk, SelectorId};
 pub use outcome::{Outcome, SkipReason, Status};
 pub use plan_state::{BuildInfo, ItemKey, SaveOutcome, SavedPlan, SavedSelection, ITEM_KEY_MAX};

@@ -326,7 +326,16 @@ fn each_audit_line_should_be_a_single_write_all_and_valid_json_When_two_processe
     assert_eq!(v.iter().filter(|l| l["run_id"] == "a").count(), 500);
 }
 
+/// Peak resident KiB (`VmHWM`); where there is no /proc, the current resident KiB from `ps` (growth shows in both).
 fn vm_hwm_kib() -> u64 {
+    if !cfg!(target_os = "linux") {
+        return std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+            .unwrap_or(0);
+    }
     std::fs::read_to_string("/proc/self/status")
         .unwrap()
         .lines()
@@ -401,4 +410,17 @@ fn a_non_utf8_name_should_round_trip_through_json_with_path_hex_in_intent_and_re
     );
     assert_eq!(v[1]["path_hex"], v[0]["path_hex"]);
     assert!(v[2].get("path_hex").is_none());
+}
+
+#[test]
+fn audit_should_refuse_and_leave_the_target_alone_When_audit_jsonl_is_a_symlink() {
+    let d = tempfile::tempdir().unwrap();
+    let victim = d.path().join("victim");
+    std::fs::write(&victim, "root-owned\n").unwrap();
+    std::os::unix::fs::symlink(&victim, d.path().join("audit.jsonl")).unwrap();
+
+    let err = sink(d.path()).run_start(&start("r1")).unwrap_err();
+
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "root-owned\n");
 }
