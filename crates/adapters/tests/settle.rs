@@ -4,16 +4,14 @@
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dunnage_adapters::settle::{settle, Reading};
-use dunnage_adapters::space_meter::SysfsAllocSource;
+use dunnage_adapters::space_meter::{AllocSource, SysfsAllocSource};
 use dunnage_adapters::RealSpaceMeter;
 use dunnage_core::ports::SpaceMeter;
-use dunnage_core::Platform;
+use dunnage_core::{AllocSnapshot, Platform};
 
 const GIB: u64 = 1 << 30;
 
@@ -64,6 +62,26 @@ fn fixture(fstype: &str, data_used: u64) -> Fixture {
         mountinfo,
         sysfs: base.join("sysfs"),
         _dir: dir,
+    }
+}
+
+/// Rewrites the sysfs counter lower just before each allocation read: deterministic, unlike a writer thread
+/// that a stalled runner can starve for longer than one poll.
+struct FallingSource {
+    inner: SysfsAllocSource,
+    file: PathBuf,
+    value: AtomicU64,
+}
+
+impl AllocSource for FallingSource {
+    fn fs_type(&self, path: &Path) -> Option<String> {
+        self.inner.fs_type(path)
+    }
+
+    fn read_allocation(&self, path: &Path) -> Result<AllocSnapshot, String> {
+        let v = self.value.fetch_sub(1000, Ordering::SeqCst) - 1000;
+        fs::write(&self.file, format!("{v}\n")).unwrap();
+        self.inner.read_allocation(path)
     }
 }
 
@@ -120,26 +138,17 @@ fn settle_should_return_last_value_and_note_did_not_stabilise_When_counter_keeps
     assert!(st.samples >= 3);
     assert_eq!(st.data_bytes_used, Some(next.get() + 10));
 
-    // the real meter over a sysfs file that keeps falling for longer than the 2 s timeout
+    // the real meter over a sysfs file that falls on every read, so no two reads can match
     let f = fixture("btrfs", 1_000_000);
-    let file = f.sysfs.join("uuid-1/allocation/data/bytes_used");
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = {
-        let (file, stop) = (file.clone(), stop.clone());
-        thread::spawn(move || {
-            let tmp = file.with_extension("tmp");
-            let mut v = 1_000_000_u64;
-            while !stop.load(Ordering::SeqCst) {
-                v -= 1000;
-                fs::write(&tmp, format!("{v}\n")).unwrap();
-                fs::rename(&tmp, &file).unwrap();
-                thread::sleep(Duration::from_millis(20));
-            }
-        })
-    };
-    let st = meter(&f).settle(&f.root, Duration::from_secs(2));
-    stop.store(true, Ordering::SeqCst);
-    writer.join().unwrap();
+    let meter = RealSpaceMeter::with_source(
+        Platform::Linux,
+        Box::new(FallingSource {
+            inner: SysfsAllocSource::new(&f.mountinfo, &f.sysfs),
+            file: f.sysfs.join("uuid-1/allocation/data/bytes_used"),
+            value: AtomicU64::new(1_000_000),
+        }),
+    );
+    let st = meter.settle(&f.root, Duration::from_secs(2));
     assert!(!st.stable);
     assert!(st.data_bytes_used.unwrap() < 1_000_000);
     assert!(st.waited_ms >= 2000, "waited {} ms", st.waited_ms);
