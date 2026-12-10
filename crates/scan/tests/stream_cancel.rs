@@ -319,7 +319,7 @@ fn save_should_abort_and_leave_no_file_When_the_gate_is_cleared_during_the_write
 }
 
 #[test]
-fn cancel_should_wake_idle_workers_within_150ms_When_one_worker_holds_the_last_directory() {
+fn cancel_should_wake_idle_workers_within_300ms_When_one_worker_holds_the_last_directory() {
     let mut fake = FakeFs::new(2, 1);
     fake.delay = Box::new(|n| {
         if n == 1 {
@@ -354,8 +354,9 @@ fn cancel_should_wake_idle_workers_within_150ms_When_one_worker_holds_the_last_d
         fake.exited.load(Ordering::Relaxed) >= 7,
         "idle workers never left"
     );
+    // an unwoken worker leaves with the slow one, ~400 ms after the token; macOS timers alone reached 157 ms
     assert!(
-        woke < Duration::from_millis(150),
+        woke < Duration::from_millis(300),
         "the 7 idle workers took {woke:?} after the token"
     );
     walk.join().unwrap();
