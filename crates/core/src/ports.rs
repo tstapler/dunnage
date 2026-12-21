@@ -122,6 +122,7 @@ const TABLE: &[(&str, Class, &[T])] = &[
     ("brew", M, &[L("cleanup")]),
     ("xcrun", M, &[L("simctl"), L("delete"), L("unavailable")]),
     ("apt-get", M, &[L("clean")]),
+    ("uv", M, &[L("cache"), L("prune")]),
     // read-only, used by `run` only
     ("docker", R, &[L("ps")]),
     (
@@ -343,6 +344,11 @@ pub trait SystemProbe: Send + Sync {
     fn euid(&self) -> u32;
     fn platform(&self) -> Platform;
     fn process_named(&self, name: &str) -> Tri;
+    /// Whether any process of this user has `needle` in its command line (`A-server.jar` finds a Bazel
+    /// server, whose process is a `java`). The default is `Unknown`, which every caller treats as running.
+    fn process_cmdline_contains(&self, _needle: &str) -> Tri {
+        Tri::Unknown
+    }
     fn run_state(&self, path: &Path) -> RunState;
     /// The second element is the process name and pid of the first holder, for the `InUse` text.
     fn cwd_in_use(&self, path: &Path) -> (Tri, Option<(String, u32)>);

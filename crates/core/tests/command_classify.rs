@@ -328,7 +328,7 @@ fn check_refuse_the_remove_worktree_argv_in_both_classes() {
 
 #[test]
 fn classify_should_accept_exactly_the_15_mutating_and_29_read_only_rows() {
-    assert_eq!(allowlist_row_counts(), (15, 29));
+    assert_eq!(allowlist_row_counts(), (16, 29));
 }
 
 #[test]

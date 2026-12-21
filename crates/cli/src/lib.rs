@@ -21,4 +21,5 @@ pub mod status;
 pub mod terminal;
 pub mod units;
 pub mod view;
+pub mod watch;
 pub mod wiring;

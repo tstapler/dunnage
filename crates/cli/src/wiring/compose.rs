@@ -50,6 +50,7 @@ use crate::explore::apply::{
 };
 use crate::progress::{progress_mode, Progress};
 use crate::terminal::{self, Terminal};
+use crate::watch::RunOutput;
 use crate::wiring::audit::build_info;
 use crate::wiring::confine::{self, Confine};
 use crate::wiring::env::{open_state, read_root, tool_dirs, RealFs, SystemClock};
@@ -452,7 +453,9 @@ pub fn run_apply(request: ApplyRequest<'_>, base: &Dirs, roots: &RootSet) -> i32
                 eprintln!("{msg}");
                 return EXIT_USAGE;
             }
-            run_cleaner_apply(argv, cli, &dirs, roots, &confinement)
+            let out = Sink::new(SwallowBrokenPipe::new(std::io::stdout()));
+            let err = Sink::new(std::io::stderr());
+            run_cleaner_apply(argv, cli, &dirs, roots, &confinement, &out, &err)
         }
         ApplyRequest::Explorer { confirmed, run } => {
             if let Confine::Refuse(msg) = confinement {
@@ -518,6 +521,8 @@ fn run_cleaner_apply(
     dirs: &Dirs,
     roots: &RootSet,
     confinement: &Confine,
+    out: &Sink,
+    err: &Sink,
 ) -> i32 {
     let read = read_root();
     let fixture_mode = matches!(confinement, Confine::Root(_));
@@ -622,8 +627,6 @@ fn run_cleaner_apply(
         dirs: dirs.clone(),
         euid: real.euid,
     };
-    let out = Sink::new(SwallowBrokenPipe::new(std::io::stdout()));
-    let err = Sink::new(std::io::stderr());
     let mut trace = Trace::default();
     compose_apply(
         args,
@@ -632,10 +635,78 @@ fn run_cleaner_apply(
             state: &state,
             stderr_tty: std::io::stderr().is_terminal(),
         },
-        &out,
-        &err,
+        out,
+        err,
         &mut trace,
     )
+}
+
+/// A writer that keeps what it is given, for the runs `dunnage watch` starts and then folds into its own
+/// report.
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Capture {
+    fn text(&self) -> String {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// `dunnage <argv>` as a cleaner `--apply`, through the same confinement, lock, audit sink and capability
+/// mint as a typed `--apply` (there is still one mint site), with its output returned instead of printed.
+/// `argv` must parse as a cleaner `--apply`; anything else is a usage error.
+pub fn run_apply_captured(argv: Vec<OsString>, base: &Dirs, roots: &RootSet) -> RunOutput {
+    let usage = |text: String| RunOutput {
+        code: EXIT_USAGE,
+        stdout: String::new(),
+        stderr: format!("{text}\n"),
+    };
+    let cli = match args::parse(argv.clone()) {
+        Parsed::Run(c) if is_cleaner_apply(&c) => c,
+        _ => return usage("error: watch built an apply command line that is not a cleaner --apply. Nothing was deleted.".into()),
+    };
+    let dirs = tool_dirs(base);
+    let confinement = confine::confine_mode(
+        &confine::current_vars(),
+        build_flavor(),
+        cfg!(debug_assertions),
+    );
+    if let Confine::Refuse(msg) = confinement {
+        return usage(msg.to_string());
+    }
+    let (out, err) = (Capture::default(), Capture::default());
+    let code = run_cleaner_apply(
+        argv,
+        &cli,
+        &dirs,
+        roots,
+        &confinement,
+        &Sink::new(out.clone()),
+        &Sink::new(err.clone()),
+    );
+    RunOutput {
+        code,
+        stdout: out.text(),
+        stderr: err.text(),
+    }
 }
 
 /// Whether the command line is a cleaner `--apply`, the only run [`run_apply`] serves.

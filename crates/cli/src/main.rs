@@ -57,7 +57,8 @@ fn real_main() -> i32 {
     if let Some(Command::Scan(scan)) = &cli.command {
         return dunnage_cli::scan_cmd::run_wired(scan, cli.json);
     }
-    if let Some(msg) = confine::startup_refusal(&confine::current_vars(), cli.apply) {
+    let applying = cli.apply || matches!(&cli.command, Some(Command::Watch(w)) if w.apply_safe);
+    if let Some(msg) = confine::startup_refusal(&confine::current_vars(), applying) {
         eprintln!("{msg}");
         return EXIT_USAGE;
     }
@@ -69,7 +70,7 @@ fn real_main() -> i32 {
         }
     };
     let legacy = dunnage_cli::wiring::dirs::real_legacy_state(&base);
-    if cli.apply {
+    if applying {
         if let Some(msg) = legacy.apply_refusal() {
             eprintln!("{msg}");
             return EXIT_USAGE;
@@ -84,7 +85,7 @@ fn real_main() -> i32 {
     };
     let writes_state = match &cli.command {
         None => !cli.apply,
-        Some(Command::Status(_)) => true,
+        Some(Command::Status(_) | Command::Watch(_)) => true,
         Some(_) => false,
     };
     // The explorer has its own composition root and takes no lock, audit sink or outcome line (Story 6.5.4).
@@ -100,6 +101,41 @@ fn real_main() -> i32 {
         );
     }
     run_wired(&cli, &base, &roots, writes_state)
+}
+
+/// What `dunnage watch --apply-safe` runs: the cleaner's own `--apply`, through `wiring::compose`.
+struct WatchApply<'a> {
+    base: &'a Dirs,
+    roots: &'a RootSet,
+}
+
+impl dunnage_cli::watch::ApplyRunner for WatchApply<'_> {
+    fn apply(&self, argv: Vec<OsString>) -> dunnage_cli::watch::RunOutput {
+        compose::run_apply_captured(argv, self.base, self.roots)
+    }
+}
+
+/// `watch.json` in the state directory.
+struct WatchFile {
+    dir: std::path::PathBuf,
+    owner: Option<dunnage_adapters::state::Owner>,
+}
+
+impl dunnage_cli::watch::StateStore for WatchFile {
+    fn load(&self) -> (dunnage_adapters::watch_state::WatchState, Option<String>) {
+        use dunnage_adapters::watch_state::{read, StateRead};
+        let r = read(&self.dir);
+        let why = match &r {
+            StateRead::Unusable(why) => Some(why.clone()),
+            _ => None,
+        };
+        (r.state(), why)
+    }
+
+    fn save(&self, state: &dunnage_adapters::watch_state::WatchState) -> Result<(), String> {
+        dunnage_adapters::watch_state::write(&self.dir, self.owner, state)
+            .map_err(|e| e.to_string())
+    }
 }
 
 fn print_raw(stdout: &str, stderr: &str) {
@@ -248,12 +284,30 @@ fn run_wired(cli: &Cli, base: &Dirs, roots: &RootSet, writes_state: bool) -> i32
     // Unlocked handles: the signal watcher writes to stderr while this thread works.
     let mut out = SwallowBrokenPipe::new(std::io::stdout());
     let mut err = std::io::stderr();
-    app::run(
+    let watch_apply = WatchApply { base, roots };
+    let watch_file = WatchFile {
+        dir: base_state_dir(base),
+        owner: dunnage_adapters::state::Owner::for_euid(
+            dunnage_core::ports::SystemProbe::euid(&dunnage_adapters::RealProbe),
+            &base_state_dir(base),
+        ),
+    };
+    let wiring = dunnage_cli::watch::Wiring {
+        runner: &watch_apply,
+        store: &watch_file,
+    };
+    app::run_with_watch(
         cli,
         &ports,
         &mut Io {
             out: &mut out,
             err: &mut err,
         },
+        Some(&wiring),
     )
+}
+
+/// The state directory the plan runs of this process write to.
+fn base_state_dir(base: &Dirs) -> std::path::PathBuf {
+    dunnage_cli::wiring::env::tool_dirs(base).state
 }

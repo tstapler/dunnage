@@ -5,6 +5,7 @@ pub mod btrfs_report;
 pub mod btrfs_trim;
 pub mod build_dir;
 pub mod cache;
+pub mod cache_busy;
 pub mod cache_cmd;
 pub mod cargo_home;
 pub mod cargo_parts;

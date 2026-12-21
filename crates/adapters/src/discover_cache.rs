@@ -125,7 +125,7 @@ pub fn discover_caches<D: DirOps>(env: &CacheEnv<'_, D>, roots: &mut RootSet) ->
             mounts: &mounts,
             root_dev: root_dev.as_ref().map(|d| RootDev(*d)).ok(),
         };
-        if let Some(item) = ctx.evaluate(&row, &loc) {
+        if let Some(item) = ctx.evaluate(&RowInfo::of(&row), &loc) {
             out.items.push(item);
         }
     }
@@ -168,11 +168,64 @@ struct Ctx<'a, D> {
     root_dev: Option<RootDev>,
 }
 
+/// What `evaluate` needs of a row: a table row or a plugin root.
+pub struct RowInfo<'a> {
+    pub label: &'a str,
+    pub needs_root: bool,
+    pub apt: bool,
+}
+
+impl<'a> RowInfo<'a> {
+    fn of(row: &'a CacheRow) -> RowInfo<'a> {
+        RowInfo {
+            label: row.label,
+            needs_root: row.needs_root,
+            apt: row.is_apt(),
+        }
+    }
+}
+
+/// One directory a plugin declared, judged by the same guard and sized by the same walk as a table row.
+/// `None` when it does not exist. The caller has admitted `path` to `roots` (`RootSet::add_plugin_root`); a
+/// path the guard does not allow comes back as a skipped item, never walked.
+pub fn discover_plugin_root<D: DirOps>(
+    env: &CacheEnv<'_, D>,
+    roots: &RootSet,
+    label: &str,
+    path: &Path,
+) -> Option<CacheItem> {
+    let mounts: Vec<PathBuf> = env
+        .probe
+        .mounts()
+        .map(|m| m.into_iter().map(|e| e.mount_point).collect())
+        .unwrap_or_default();
+    let root_dev = std::fs::metadata(roots.home())
+        .ok()
+        .map(|m| RootDev(std::os::unix::fs::MetadataExt::dev(&m)));
+    let ctx = Ctx {
+        env,
+        roots,
+        mounts: &mounts,
+        root_dev,
+    };
+    let row = RowInfo {
+        label,
+        needs_root: false,
+        apt: false,
+    };
+    let loc = Located {
+        path: path.to_path_buf(),
+        via: Via::Table,
+        refused: false,
+    };
+    ctx.evaluate(&row, &loc)
+}
+
 const NO_IDENT: Identity = Identity { dev: 0, ino: 0 };
 
 impl<D: DirOps> Ctx<'_, D> {
     fn item(
-        row: &CacheRow,
+        row: &RowInfo<'_>,
         loc: &Located,
         ident: Identity,
         size: (u64, Option<i64>),
@@ -180,7 +233,7 @@ impl<D: DirOps> Ctx<'_, D> {
     ) -> CacheItem {
         let facts = KindFacts::Cache(CacheFacts {
             label: row.label.to_string(),
-            apt: row.is_apt(),
+            apt: row.apt,
         });
         CacheItem {
             candidate: Candidate::new(
@@ -195,12 +248,12 @@ impl<D: DirOps> Ctx<'_, D> {
         }
     }
 
-    fn skipped(row: &CacheRow, loc: &Located, ident: Identity, r: SkipReason) -> CacheItem {
+    fn skipped(row: &RowInfo<'_>, loc: &Located, ident: Identity, r: SkipReason) -> CacheItem {
         Self::item(row, loc, ident, (0, None), CacheVerdict::Skip(r))
     }
 
     /// `None` when the cache directory does not exist (nothing to list).
-    fn evaluate(&self, row: &CacheRow, loc: &Located) -> Option<CacheItem> {
+    fn evaluate(&self, row: &RowInfo<'_>, loc: &Located) -> Option<CacheItem> {
         if loc.refused {
             return Some(Self::skipped(row, loc, NO_IDENT, SkipReason::OutsideRoot));
         }

@@ -33,7 +33,7 @@ fn every_cache_command_should_be_a_mutating_allowlist_row_for_each_of_its_progra
             assert_eq!(classify(&cmd), Some(Class::Mutating), "{p} {:?}", spec.args);
         }
     }
-    assert_eq!(CACHE_COMMANDS.len(), 5);
+    assert_eq!(CACHE_COMMANDS.len(), 6);
 }
 
 #[test]

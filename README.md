@@ -61,6 +61,8 @@ DRY RUN - nothing was deleted.
 - **Checked independently.** The delete engine and its path guards are tested by tests written separately from the code, including adversarial path cases; `dunnage audit verify` re-checks every logged deletion against a separate, reviewed table of allowed roots and exits non-zero if any deletion falls outside it. <!-- TODO: link the adversarial test suite and ci/allowed-roots.txt once they are public. -->
 - **btrfs aware.** It reports data, metadata and unallocated space, detects snapshots that may hold space, and can run balance and trim as separate, explicitly named kinds. It does not claim chunks were returned unless a re-read shows it.
 - **Built for agents too.** `--json` prints exactly one document with `schema_version: 1`; exit codes distinguish partial failure, fatal errors and btrfs starvation; refusals are data under `--json`.
+- **A threshold trigger.** `dunnage watch --above 80%` measures used space (plain `df`, plus btrfs allocation where it applies), exits 0 without scanning when under the threshold, and over it prints the safe plan and the plan that needs your review. `--apply-safe` applies only the safe kinds; guarded and destructive kinds are only ever reported, with their plan id. After an apply that freed bytes it will not re-apply inside `--min-interval` (default 6h) and re-arms only after usage falls `--hysteresis` points (default 5) below the threshold, so a timer cannot thrash. Exit `10` means over the threshold with nothing left to do now. A systemd user timer is shipped in `packaging/systemd/`; see `docs/how-to/run-dunnage-watch-on-a-timer.md`. Run from source only: nothing here is published.
+- **Your own caches, by plugin.** One TOML file per kind in `~/.config/dunnage/kinds.d/` adds a guarded cache root that goes through the same delete engine and is never applied by `watch`; see `docs/how-to/add-a-cache-kind-with-a-plugin.md`.
 - **Plain-text output.** ASCII, one record per line, no spinner, no cursor movement, colour only as a redundant tint on words (`FREE`, `REFUSED`, `ERR`).
 
 How an apply flows:
@@ -86,6 +88,9 @@ Tiers decide the gate: **safe** kinds run on `--apply` alone, **guarded** kinds 
 |---|---|---|---|---|
 | `caches` | safe | Linux, macOS | npm, Go build, Gradle, pip, cargo registry, Playwright browsers; Homebrew, Xcode, JetBrains on macOS | measured bytes include `go clean -cache` and `pip cache purge` |
 | `cache-apt` | safe | Linux | `/var/cache/apt` | needs root |
+| `uv` | safe | Linux, macOS | `~/.cache/uv` (`~/Library/Caches/uv` on macOS), pruned with `uv cache prune` | skipped, with the reason as data, while uv holds `~/.cache/uv/.lock`, while a `uv`/`uvx` process runs, or when a process runs from the cache (a live `uvx` tool lives in `archive-v0`); never waits and never forces. Bytes freed are measured around the prune. The row is skipped (not pruned) when `UV_CACHE_DIR` or `XDG_CACHE_HOME` points uv at another directory |
+| `plugin` | guarded | Linux, macOS | directories you declare in `~/.config/dunnage/kinds.d/*.toml` | same engine, locks and measured bytes as `caches`; never applied by `watch`; refused files are reported, not fatal |
+| `bazel` | guarded | Linux, macOS | the disk and repository caches `~/.cache/bazel-disk-cache`, `~/.cache/stapler-squad-bazel/disk` and `~/.cache/stapler-squad-bazel/repo` | skipped while a Bazel server (`A-server.jar`) is running or cannot be ruled out. Guarded rather than safe because a wiped disk cache costs a cold rebuild. Output bases (`~/.cache/bazel/_bazel_$USER/<hash>`) are **not** cleaned: their names are hashes, which the delete engine's allowed-root rules cannot express; use `bazel clean --expunge` yourself |
 | `worktrees` | guarded | any | stale agent worktrees (`.claude/worktrees/agent-*`) | removed with `git worktree remove`, never `rm -rf`; clean, unlocked, older than 14 days |
 | `build-dirs` | destructive | any | `node_modules` (next to `package.json`), cargo `target` (next to `Cargo.toml`), and the idle parts of a cargo `target` that is too young to remove whole (see below) | keeps the newest duplicates; 60-minute floor; skips running builds |
 | `cargo-home` | guarded | any | unpacked crates (`registry/src/<index>/<crate>`) and git checkouts (`git/checkouts/<repo>/<rev>`) in `CARGO_HOME` (default `~/.cargo`; must be below `$HOME`) | `--min-age` default 90 days, never below 24 hours; an entry's age is the newest file in it, which for an unpacked crate is when it was extracted, not when a build last used it (cargo records no use there), so the long default stands in for "unused"; deleting one costs a re-extraction from `registry/cache` and `git/db` (which this kind never touches) and breaks a debugger or IDE link into that source until the next build; skips a symlinked `CARGO_HOME` |
@@ -156,6 +161,7 @@ dunnage                   # 1. dry run: read the plan, nothing is deleted
 dunnage --apply           # 2. delete the safe rows (caches, stale worktrees)
 dunnage --kinds build-dirs                          # 3. dry run a destructive kind; copy the Next: line
 dunnage --apply --kinds build-dirs --plan-id <id>   # 4. apply exactly what you reviewed
+dunnage watch --above 80% # exit 0 under 80% used; over it, report the plans (add --apply-safe to apply the safe kinds)
 dunnage status            # filesystem usage and verdict (exit 0 ok, 1 warn, 2 crit)
 dunnage scan              # read-only per-repo and per-directory inode and metadata report (the former `metascope scan`)
 ```
@@ -164,7 +170,7 @@ dunnage scan              # read-only per-repo and per-directory inode and metad
 
 Every `Next:` line in a plan report is a complete, paste-ready command that reproduces the plan you reviewed. Commands that need root print the absolute path of the binary after `sudo`; `dunnage` never calls `sudo` itself.
 
-Exit codes: `0` ok, `1` partial failure, `2` fatal or unsafe, `3` btrfs starved (refused before any delete), `64` usage error, `74` state unreadable, `130`/`143` interrupted.
+Exit codes: `0` ok, `1` partial failure, `2` fatal or unsafe, `3` btrfs starved (refused before any delete), `64` usage error, `74` state unreadable, `130`/`143` interrupted. `dunnage watch` adds `10`: over the threshold with nothing left to do now.
 
 ## Storage explorer (planned)
 

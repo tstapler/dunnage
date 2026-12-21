@@ -23,6 +23,11 @@ cache exact ~/Library/Developer/Xcode/DerivedData
 cache exact ~/Library/Caches/ms-playwright
 cache exact ~/Library/Caches/Homebrew
 cache exact /var/cache/apt/archives
+cache exact ~/.cache/uv
+cache exact ~/Library/Caches/uv
+cache exact ~/.cache/bazel-disk-cache
+cache exact ~/.cache/stapler-squad-bazel/disk
+cache exact ~/.cache/stapler-squad-bazel/repo
 cache tool-owned go-build
 cache tool-owned pip
 node-modules under-roots node_modules

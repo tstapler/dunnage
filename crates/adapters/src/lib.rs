@@ -16,6 +16,7 @@ pub mod explore;
 pub mod fiemap;
 pub mod lock;
 pub mod mtime_probe;
+pub mod plugin;
 pub mod probe;
 pub mod settle;
 pub mod signals;
@@ -29,6 +30,7 @@ pub mod targets;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod treestat;
+pub mod watch_state;
 
 pub use delete::delete_tree;
 pub use dirops::{

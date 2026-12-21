@@ -29,6 +29,10 @@ impl SystemProbe for RealProbe {
         process::process_named(name)
     }
 
+    fn process_cmdline_contains(&self, needle: &str) -> Tri {
+        process::process_cmdline_contains(needle)
+    }
+
     fn run_state(&self, path: &Path) -> RunState {
         run_state::run_state(path)
     }
