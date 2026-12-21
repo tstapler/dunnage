@@ -24,6 +24,7 @@ const AFTER_HELP: &str = "\
 Exit codes: 0 ok, 1 partial failure (status: warn), 2 fatal (status: crit; audit verify: violations),
             3 btrfs starved, 64 usage, 74 status/audit verify could not read state,
             130 interrupted (SIGINT), 143 (SIGTERM)
+            watch only: 10 over the threshold with nothing left to do now
 Example: dunnage --json | jq -r '.items[] | [.status, .kind, .est_bytes, .path] | @tsv'
 
 Environment:
@@ -170,6 +171,10 @@ pub enum Command {
     /// Read-only inode and metadata report per repo or checkout (the former `metascope scan`)
     #[command(after_help = SCAN_AFTER_HELP)]
     Scan(ScanArgs),
+    /// Act when a filesystem is at least --above percent full: report a plan, and with --apply-safe apply the
+    /// safe kinds (exit 0 under the threshold, 10 over it)
+    #[command(after_help = WATCH_AFTER_HELP)]
+    Watch(WatchArgs),
     /// List cleanable kinds, tiers and availability
     Kinds,
     /// Steam tools (steam list)
@@ -187,6 +192,14 @@ pub enum Command {
         command: AuditCommand,
     },
 }
+
+const WATCH_AFTER_HELP: &str = "\
+Under the threshold it reads df numbers only (no tree scan) and exits 0. At or over it, it prints a plan of
+the safe kinds and a separate plan of the guarded and destructive kinds with its plan-id; only --apply-safe
+applies, and only the safe kinds. Guarded and destructive kinds are never applied by watch.
+Exit codes: 0 under the threshold, 10 over it with nothing left to do now (report only, cooldown, or still
+            over after the apply), 1 partial failure, 2 fatal, 64 usage, 74 filesystem unreadable
+Example: dunnage watch --above 80% --apply-safe --json";
 
 /// The first line of `explore --help` (UX-T20): the screen-reader pointer comes before anything else.
 pub const EXPLORE_LONG_ABOUT: &str = "\
@@ -402,6 +415,40 @@ impl ExploreArgs {
 
     pub fn wants_text(&self) -> bool {
         self.text || self.plain
+    }
+}
+
+/// `dunnage watch` (the disk-pressure trigger for a timer).
+#[derive(Args, Debug)]
+pub struct WatchArgs {
+    /// Act when a filesystem is at least this full (used / (used + avail), as df prints it), e.g. 80%
+    #[arg(long, value_name = "PCT", default_value = "80%", value_parser = parse_percent)]
+    pub above: u8,
+    /// A timer is re-armed only once usage is this many points below --above
+    #[arg(long, value_name = "POINTS", default_value_t = 5, value_parser = clap::value_parser!(u8).range(0..=99))]
+    pub hysteresis: u8,
+    /// While still over after an apply, act again no sooner than this (14d, 6h, 30m)
+    #[arg(long, value_name = "AGE", default_value = "6h", value_parser = parse_age)]
+    pub min_interval: u64,
+    /// Apply the safe kinds over the threshold. Without it watch only reports
+    #[arg(long)]
+    pub apply_safe: bool,
+    /// Directory on each filesystem to measure (repeatable; default / and the home directory)
+    #[arg(long = "path", value_name = "DIR")]
+    pub paths: Vec<PathBuf>,
+}
+
+/// `80`, `80%`: a percentage from 1 to 100.
+pub fn parse_percent(s: &str) -> Result<u8, String> {
+    let n: u8 = s
+        .strip_suffix('%')
+        .unwrap_or(s)
+        .parse()
+        .map_err(|_| format!("'{s}' is not a percentage (examples: 80%, 90)"))?;
+    if (1..=100).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("'{s}' is not a percentage from 1 to 100"))
     }
 }
 

@@ -217,6 +217,9 @@ pub fn default_min_age_secs(id: SelectorId) -> Option<u64> {
         SelectorId::DockerImages | SelectorId::DockerVolumes | SelectorId::Steam => Some(30 * DAY),
         SelectorId::Caches
         | SelectorId::CacheApt
+        | SelectorId::Uv
+        | SelectorId::Bazel
+        | SelectorId::Plugin
         | SelectorId::Docker
         | SelectorId::Btrfs
         | SelectorId::BtrfsTrim

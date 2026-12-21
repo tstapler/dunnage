@@ -52,8 +52,34 @@ fn with(template: &str, slot: &str, value: Option<&str>, fallback: &str) -> Stri
     }
 }
 
+/// The texts for the developer-tool caches (`uv`, `bazel`, `plugin`), whose `Locked` and `InUse` skips
+/// are not about a worktree. `None` for every other selector and reason.
+fn dev_cache_reason(why: SkipReason, selector: SelectorId) -> Option<&'static str> {
+    match (selector, why) {
+        (SelectorId::Uv, SkipReason::Locked) => Some(
+            "uv holds its cache lock (a uv tool, uvx or an install is running); skipped, never waited for",
+        ),
+        (SelectorId::Uv, SkipReason::InUse) => {
+            Some("a uv process or a running uv tool is using the cache")
+        }
+        (SelectorId::Plugin, SkipReason::Locked) => {
+            Some("the lock file this plugin names is held; skipped, never waited for")
+        }
+        (SelectorId::Plugin, SkipReason::InUse) => {
+            Some("a process this plugin lists is running, or something has a file open in the cache")
+        }
+        (SelectorId::Bazel, SkipReason::InUse) => {
+            Some("a Bazel server is running or a process is using this cache")
+        }
+        _ => None,
+    }
+}
+
 /// The reason text of `r` with its placeholders filled or their clauses dropped.
 pub fn reason(why: SkipReason, facts: &ReasonFacts, ctx: &TextCtx) -> String {
+    if let Some(t) = dev_cache_reason(why, ctx.selector) {
+        return t.to_string();
+    }
     let text = why.reason_text();
     let detail = facts.detail.as_deref();
     match why {
@@ -154,6 +180,9 @@ fn q(p: &OsStr, ctx: &TextCtx) -> String {
 
 /// The next action of `r`, filled the same way. Commands that hold a path are quoted by `shell_quote`.
 pub fn next_action(r: SkipReason, f: &ReasonFacts, ctx: &TextCtx) -> String {
+    if dev_cache_reason(r, ctx.selector).is_some() {
+        return "run again when nothing is using it".to_string();
+    }
     let t = r.next_action();
     let exe = q(ctx.exe.as_os_str(), ctx);
     match r {

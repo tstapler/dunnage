@@ -12,7 +12,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use dunnage_core::cache_targets::{cache_command, cache_table, root_decision, CacheSource};
+use dunnage_core::cache_targets::{
+    cache_command, cache_table, group_of_label, root_decision, CacheGroup, CacheSource,
+};
 use dunnage_core::guard::{decide_path_common, Facts, GuardDecision};
 use dunnage_core::ports::{Env, SystemProbe};
 use dunnage_core::roots::RootSet;
@@ -27,7 +29,10 @@ use dunnage_core::{
 use crate::delete_tree;
 use crate::dirops::{open_parent, open_verified_root, DirOps};
 use crate::discover_build::symlink_between;
+use crate::discover_cache::discover_plugin_root;
 use crate::discover_cache::{discover_caches, CacheEnv, CacheVerdict};
+use crate::plugin::{kinds_dir, load_dir, LoadCtx, PluginKind, PluginLoad};
+use crate::targets::cache_busy::{busy_reason, plugin_reason};
 use crate::targets::cache_cmd::{plan_command, run_cache_command, CmdContext, CmdPlan};
 
 /// How a cache row is emptied. Story 2.3.2 (`cache_cmd.rs`) owns `Command`.
@@ -40,7 +45,7 @@ pub enum RemovalVia {
 /// Rows whose own tool empties them (`go clean -cache`, `pip cache purge`, `brew cleanup`,
 /// `apt-get clean`); every other row is removed by path.
 pub fn removal_via(facts: &CacheFacts) -> RemovalVia {
-    const COMMAND_LABELS: [&str; 3] = ["Go build cache", "pip cache", "Homebrew cache"];
+    const COMMAND_LABELS: [&str; 4] = ["Go build cache", "pip cache", "Homebrew cache", "uv cache"];
     if facts.apt || COMMAND_LABELS.contains(&facts.label.as_str()) {
         RemovalVia::Command
     } else {
@@ -69,6 +74,8 @@ pub struct CacheTarget<D: DirOps> {
     command_rows: Mutex<HashMap<CandidateId, String>>,
     /// Skipped rows of a tool that is not installed: the program the note names (`pip3`).
     missing_tools: Mutex<HashMap<CandidateId, String>>,
+    /// The plugin files read by the last discovery: accepted kinds and one message per refused file.
+    plugins: Mutex<PluginLoad>,
 }
 
 impl<D: DirOps> CacheTarget<D> {
@@ -80,7 +87,87 @@ impl<D: DirOps> CacheTarget<D> {
             verdicts: Mutex::new(HashMap::new()),
             command_rows: Mutex::new(HashMap::new()),
             missing_tools: Mutex::new(HashMap::new()),
+            plugins: Mutex::new(PluginLoad::default()),
         }
+    }
+
+    fn plugin_of(&self, label: &str) -> Option<PluginKind> {
+        Self::lock(&self.plugins)
+            .kinds
+            .iter()
+            .find(|k| k.label() == label)
+            .cloned()
+    }
+
+    /// Busy rules of a row by its label: a plugin's own, else the group's.
+    fn busy(&self, label: &str, dir: &Path, probe: &dyn SystemProbe) -> Option<SkipReason> {
+        match group_of_label(label) {
+            CacheGroup::Plugin => match self.plugin_of(label) {
+                Some(k) => plugin_reason(&k, dir, probe),
+                None => Some(SkipReason::RunStateUnknown),
+            },
+            g => busy_reason(g, dir, probe),
+        }
+    }
+
+    /// Reads `kinds.d` and lists the roots of each accepted plugin as `plugin:<id>` rows. Each root is
+    /// admitted to the run's `RootSet` as an exact target first, so it passes the same guard, delete engine
+    /// and audit as a built-in cache.
+    fn discover_plugins(&self, env: &Env, selection: &Selection) -> Vec<Candidate> {
+        let home = self.roots().home().to_path_buf();
+        // The compiled-in table, not the run's growing set: a plugin root admitted by an earlier discovery
+        // must not make its own file look like it holds a built-in root.
+        let builtin: Vec<PathBuf> = dunnage_core::roots::CACHE_PATHS
+            .iter()
+            .map(|p| home.join(p))
+            .collect();
+        let own = crate::audit_verify_explorer::own_dirs(
+            &env.dirs.state,
+            &env.dirs.cache,
+            &env.dirs.config,
+        );
+        let ids: Vec<&str> = SelectorId::ALL.iter().map(|s| s.id()).collect();
+        let load = load_dir(
+            &kinds_dir(&env.dirs.config),
+            &LoadCtx {
+                home: &home,
+                euid: env.probe.euid(),
+                reserved_ids: &ids,
+                own_dirs: &own,
+                builtin_roots: &builtin,
+            },
+        );
+        let mut out = Vec::new();
+        if selection.selects(SelectorId::Plugin) {
+            for kind in &load.kinds {
+                for root in &kind.roots {
+                    if self.roots().add_plugin_root(root).is_err() {
+                        continue;
+                    }
+                    let found = discover_plugin_root(
+                        &CacheEnv {
+                            fs_root: &self.fs_root,
+                            ops: &self.ops,
+                            runner: env.runner,
+                            probe: env.probe,
+                        },
+                        &self.roots(),
+                        &kind.label(),
+                        root,
+                    );
+                    if let Some(item) = found {
+                        let verdict = match item.verdict {
+                            CacheVerdict::Will(_) => None,
+                            CacheVerdict::Skip(r) => Some(r),
+                        };
+                        Self::lock(&self.verdicts).insert(item.candidate.id(), verdict);
+                        out.push(item.candidate);
+                    }
+                }
+            }
+        }
+        *Self::lock(&self.plugins) = load;
+        out
     }
 
     fn roots(&self) -> std::sync::MutexGuard<'_, RootSet> {
@@ -261,7 +348,13 @@ impl<D: DirOps + 'static> Target for CacheTarget<D> {
     }
 
     fn selectors(&self) -> &'static [SelectorId] {
-        &[SelectorId::Caches, SelectorId::CacheApt]
+        &[
+            SelectorId::Caches,
+            SelectorId::CacheApt,
+            SelectorId::Uv,
+            SelectorId::Bazel,
+            SelectorId::Plugin,
+        ]
     }
 
     fn selector_gate(&self, selector: SelectorId, env: &Env) -> KindGate {
@@ -271,7 +364,7 @@ impl<D: DirOps + 'static> Target for CacheTarget<D> {
         KindGate::Available
     }
 
-    fn discover(&self, env: &Env, _selection: &Selection) -> Vec<Candidate> {
+    fn discover(&self, env: &Env, selection: &Selection) -> Vec<Candidate> {
         let found = discover_caches(
             &CacheEnv {
                 fs_root: &self.fs_root,
@@ -299,7 +392,21 @@ impl<D: DirOps + 'static> Target for CacheTarget<D> {
         for tool in found.missing_tools {
             out.extend(self.missing_tool_candidate(tool, env));
         }
+        out.extend(self.discover_plugins(env, selection));
         out
+    }
+
+    fn plan_notes(&self, _env: &Env, selection: &Selection) -> Vec<String> {
+        let load = Self::lock(&self.plugins);
+        let mut notes = load.errors.clone();
+        if selection.selects(SelectorId::Plugin) {
+            notes.extend(
+                load.kinds
+                    .iter()
+                    .map(|k| format!("{} comes from {}", k.label(), k.source.display())),
+            );
+        }
+        notes
     }
 
     fn guard(&self, c: &Candidate, env: &Env) -> Guarded {
@@ -308,6 +415,11 @@ impl<D: DirOps + 'static> Target for CacheTarget<D> {
         }
         if let Err(r) = self.rederive(c, env.probe) {
             return Guarded::Skip(r);
+        }
+        if let (KindFacts::Cache(f), Locator::Path(dir)) = (c.facts(), c.locator()) {
+            if let Some(r) = self.busy(&f.label, dir, env.probe) {
+                return Guarded::Skip(r);
+            }
         }
         match self.command_label(c).and_then(|l| Self::plan_for(&l, env)) {
             Some(CmdPlan::Skip { reason, .. }) => Guarded::Skip(reason),
@@ -338,6 +450,12 @@ impl<D: DirOps + 'static> Target for CacheTarget<D> {
             Err(SkipReason::Gone) => return Ok(Freed::default()),
             Err(r) => return Err(failure(delete_error_of(r))),
         };
+        // Asked again at the last moment: a uv or Bazel that started since the guard is never raced.
+        if let KindFacts::Cache(f) = c.facts() {
+            if self.busy(&f.label, allowed.path(), env.probe).is_some() {
+                return Err(failure(DeleteError::Busy));
+            }
+        }
         let Some(label) = self.command_label(c) else {
             return self.remove(&allowed, env.guard.abort_flag(), proof);
         };

@@ -57,6 +57,7 @@ pub fn run(
     let extras = VerifyExtras {
         own_dirs: dunnage_adapters::own_dirs(&dirs.state, &dirs.cache, &dirs.config),
         cargo_home: crate::wiring::dirs::cargo_home_env(),
+        plugin_roots: plugin_roots(dirs, home),
     };
     let report = match verify_file_with(log, &inputs, &extras) {
         Ok(r) => r,
@@ -114,4 +115,33 @@ pub fn run(
         stdout: out,
         stderr: String::new(),
     }
+}
+
+/// The exact roots of the plugin files that load now, judged by the same loader a run uses.
+fn plugin_roots(dirs: &dunnage_core::Dirs, home: &Path) -> Vec<PathBuf> {
+    use dunnage_adapters::plugin::{kinds_dir, load_dir, LoadCtx};
+    let own = dunnage_adapters::own_dirs(&dirs.state, &dirs.cache, &dirs.config);
+    let ids: Vec<&str> = dunnage_core::SelectorId::ALL
+        .iter()
+        .map(|s| s.id())
+        .collect();
+    let builtin: Vec<PathBuf> = dunnage_core::roots::CACHE_PATHS
+        .iter()
+        .map(|p| home.join(p))
+        .collect();
+    let euid = rustix::process::geteuid().as_raw();
+    load_dir(
+        &kinds_dir(&dirs.config),
+        &LoadCtx {
+            home,
+            euid,
+            reserved_ids: &ids,
+            own_dirs: &own,
+            builtin_roots: &builtin,
+        },
+    )
+    .kinds
+    .into_iter()
+    .flat_map(|k| k.roots)
+    .collect()
 }

@@ -671,6 +671,7 @@ pub struct FakeProbe {
     euid: u32,
     platform: Platform,
     processes: HashMap<String, Tri>,
+    cmdlines: HashMap<String, Tri>,
     proc_unreadable: bool,
     run_states: HashMap<PathBuf, RunState>,
     cwd: HashMap<PathBuf, (Tri, Option<(String, u32)>)>,
@@ -683,6 +684,7 @@ impl Default for FakeProbe {
             euid: 1000,
             platform: Platform::Linux,
             processes: HashMap::new(),
+            cmdlines: HashMap::new(),
             proc_unreadable: false,
             run_states: HashMap::new(),
             cwd: HashMap::new(),
@@ -708,6 +710,12 @@ impl FakeProbe {
 
     pub fn process(mut self, name: &str, state: Tri) -> FakeProbe {
         self.processes.insert(name.to_string(), state);
+        self
+    }
+
+    /// A process whose command line contains `needle` is `state`.
+    pub fn cmdline(mut self, needle: &str, state: Tri) -> FakeProbe {
+        self.cmdlines.insert(needle.to_string(), state);
         self
     }
 
@@ -750,6 +758,16 @@ impl SystemProbe for FakeProbe {
 
     fn process_named(&self, name: &str) -> Tri {
         self.processes.get(name).copied().unwrap_or(Tri::NotRunning)
+    }
+
+    fn process_cmdline_contains(&self, needle: &str) -> Tri {
+        if self.proc_unreadable {
+            return Tri::Unknown;
+        }
+        self.cmdlines
+            .get(needle)
+            .copied()
+            .unwrap_or(Tri::NotRunning)
     }
 
     fn run_state(&self, path: &Path) -> RunState {

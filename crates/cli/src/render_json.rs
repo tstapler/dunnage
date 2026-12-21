@@ -126,6 +126,15 @@ fn errors_json(errors: &[ErrorEntry]) -> Value {
     )
 }
 
+/// The notes that say a plugin file was refused (`plugin file <path>: ...`): the owner's `kinds.d` problems
+/// as their own list, so a consumer need not parse prose.
+fn plugin_errors(notes: &[String]) -> Vec<&String> {
+    notes
+        .iter()
+        .filter(|n| n.starts_with("plugin file "))
+        .collect()
+}
+
 /// The stable lower-case code of an `ERR` row's text.
 pub fn error_code(text: &str) -> &'static str {
     if text.starts_with("permission denied") {
@@ -206,6 +215,7 @@ pub fn plan_doc(input: &PlanInput, view: &PlanView, exit_code: i32) -> Value {
             "after": null,
         },
         "notes": notes,
+        "plugin_errors": plugin_errors(&notes),
         "errors": errors_json(&input.errors),
     })
 }
@@ -265,6 +275,7 @@ pub fn apply_doc(input: &ApplyInput) -> Value {
             "after": s.fs_after.as_ref().map(snapshot_json),
         },
         "notes": s.notes,
+        "plugin_errors": plugin_errors(&s.notes),
         "errors": errors_json(&row_errors(&rows)),
     })
 }

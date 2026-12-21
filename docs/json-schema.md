@@ -16,13 +16,14 @@ never uses `~`, thousands separators or unit suffixes: bytes are exact integers,
 | key | type | meaning |
 |---|---|---|
 | `schema_version` | integer | `1` |
-| `mode` | string | `plan`, `apply`, `status` or `kinds` |
+| `mode` | string | `plan`, `apply`, `status`, `kinds` or `watch` |
 | `exit_code` | integer | the exit code of the run, so a consumer that keeps only stdout sees it |
 | `errors` | array | `{code, path, message}`; `code` is a stable lower-case id (`eacces`, `enospc`, `lock_held`, `audit_unwritable`, `roots_unreadable`, `starved`, `state_unreadable`, `command_failed`, `plan_id_missing`, `plan_id_unknown`, `plan_id_stale`, `plan_id_changed`, `plan_id_selection_differs`) |
 
 ## `plan` and `apply`
 
-`plan_id` (8 hex), `partial_scan`, `items[]`, `totals`, `next[]`, `fs{before,after}`, `notes[]`, `errors[]`.
+`plan_id` (8 hex), `partial_scan`, `items[]`, `totals`, `next[]`, `fs{before,after}`, `notes[]`, `plugin_errors[]`, `errors[]`.
+`plugin_errors[]` (additive, `schema_version` stays `1`) holds the strings of `notes[]` that start `plugin file `: one per file in `kinds.d` that was refused. A plugin row has `selector: "plugin"`, `kind: "cache"`, tier `guarded`.
 A plan document also has `selection` (`only[]`: the `--only` values, sorted, lossy UTF-8; `only_hex[]`, parallel,
 only when one is not valid UTF-8), `timings` (`{discover_ms, plan_ms, discover_by_kind_ms}`, the two stages of the run
 and, per selector id plus `fs_snapshot`, `availability` and `plan_notes`, the milliseconds spent in each part of
@@ -55,7 +56,23 @@ command and is bound into the plan id like the other selection flags.
 their old values; `path`, `filesystem` (`{before, after}` df snapshots), `notes[]` and `errors[]` are added. Exit 0, 1
 and 2 are ok, warn and crit; 74 is an unreadable state (`verdict: "unknown"`, `errors[0].code` `state_unreadable`).
 `audit verify --json`: `deletions`, `runs`, `violations[]` of `{run_id, kind, path, reason}`, `unfinished_runs[]`. `kinds`: `kinds[]` of `{id, family, tier,
-default, available, min_age, touches}`.
+default, available, min_age, touches}`; `uv`, `bazel` and `plugin` are new ids there, additive like any new kind.
+
+## `watch --json`
+
+`dunnage watch --json` prints one document with `mode: "watch"`. It is a new mode, so the schema version stays `1`.
+Keys: `decision` (`below_threshold`, `cooldown`, `report` or `applied`), `threshold_pct`, `hysteresis_points`,
+`min_interval_secs`, `triggered` (some filesystem is at or over the threshold), `armed` (whether the next
+over-threshold run may apply), `cooldown_remaining_secs` (`null` unless `decision` is `cooldown`), `apply_safe`,
+`filesystems[]` and `filesystems_after[]` (`path`, `filesystem`, `total_bytes`, `avail_bytes`, `used_pct`, `verdict`,
+`reasons[]` with `used-pct` and, on btrfs only, `btrfs-allocation`; `filesystems_after` is empty unless an apply ran),
+`safe_kinds[]`, `review_kinds[]`, `safe` and `review` (the full `plan` or `apply` document of that part, or `null`;
+`review` is always a plan, never applied, and carries its `plan_id`), `freed_bytes` (from the safe apply, else
+`null`), `notes[]`, `errors[]`.
+
+Exit codes: `0` under the threshold, or back under it after the apply; `10` over the threshold with nothing left to do
+now (report only, cooldown, or still over after the apply); an apply's own `1`/`2`/`3`; `64` usage; `74` a filesystem
+could not be read. `used_pct` is `ceil(used * 100 / (used + avail))`, as `df` prints it.
 
 ## `explore --json`
 

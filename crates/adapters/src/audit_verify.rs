@@ -222,6 +222,9 @@ pub struct VerifyExtras {
     /// `CARGO_HOME` of the verifying shell. `~/.cargo` is always accepted; this adds one more base, and only
     /// when it is a clean absolute path strictly below `$HOME`.
     pub cargo_home: Option<PathBuf>,
+    /// The exact roots of the plugin files that load today (`plugin::load_dir`): a logged `cache` removal of
+    /// one of them is inside, like a root of `config.toml`. A deleted or refused plugin file excuses nothing.
+    pub plugin_roots: Vec<PathBuf>,
 }
 
 pub(crate) fn show(bytes: &[u8]) -> String {
@@ -334,6 +337,14 @@ fn judge(
             "path is relative or not lexically clean (a '..', '.', or empty component)".into(),
         );
     };
+    if kind == "cache"
+        && extras.plugin_roots.iter().any(|r| {
+            use std::os::unix::ffi::OsStrExt;
+            r.as_os_str().as_bytes() == path
+        })
+    {
+        return Verdict::Inside;
+    }
     let rules = inp.table.of(kind);
     if rules.is_empty() {
         return Verdict::Outside(format!("no rule in the reviewed table for kind {kind}"));

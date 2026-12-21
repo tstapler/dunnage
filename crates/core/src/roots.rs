@@ -21,12 +21,17 @@ use crate::reasons::FatalError;
 pub const DEFAULT_SCAN_ROOTS: [&str; 3] = ["code", "dotfiles", "Programming"];
 
 /// The path caches, relative to `$HOME`. Each is an `Exact` target.
-pub const CACHE_PATHS: [&str; 5] = [
+pub const CACHE_PATHS: [&str; 10] = [
     ".npm/_cacache",
     ".gradle/caches",
     ".cache/ms-playwright",
     ".cargo/registry/cache",
     ".cargo/registry/src",
+    ".cache/uv",
+    "Library/Caches/uv",
+    ".cache/bazel-disk-cache",
+    ".cache/stapler-squad-bazel/disk",
+    ".cache/stapler-squad-bazel/repo",
 ];
 
 /// `realpath` plus `stat`: the canonical path and the `(dev, ino)` of the directory it names.
@@ -478,6 +483,29 @@ impl RootSet {
         }
         if !self.cache_paths.iter().any(|p| p == reported) {
             self.cache_paths.push(reported.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// Admits one directory a plugin declared as an `Exact` cache target for this run only. Defence in depth
+    /// behind the plugin loader: lexically clean, at least two levels below `$HOME` (never `$HOME` or a
+    /// folder directly in it), off the explorer's hard floor, and not an ancestor of an existing target.
+    pub fn add_plugin_root(&mut self, root: &Path) -> Result<(), SkipReason> {
+        let depth = root
+            .strip_prefix(&self.home)
+            .map_or(0, |r| r.components().count());
+        let ok = lexically_clean(root)
+            && depth >= 2
+            && explorer_floor_with(root, &self.home, &self.extra_secrets).is_none()
+            && !self
+                .cache_paths
+                .iter()
+                .any(|t| t.starts_with(root) && t != root);
+        if !ok {
+            return Err(SkipReason::OutsideRoot);
+        }
+        if !self.cache_paths.iter().any(|p| p == root) {
+            self.cache_paths.push(root.to_path_buf());
         }
         Ok(())
     }

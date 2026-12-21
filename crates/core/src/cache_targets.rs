@@ -3,6 +3,7 @@
 //!
 //! Maven is deliberately absent: `~/.m2/repository` and its `*-SNAPSHOT` directories are not cleaned in v1.
 
+use crate::kind::SelectorId;
 use crate::outcome::SkipReason;
 use crate::platform::Platform;
 use crate::roots::CacheTool;
@@ -34,6 +35,32 @@ impl OsSet {
     }
 }
 
+/// Which `--kinds` selector a cache row sits behind. All of them are the `cache` kind in the audit log and
+/// `--json`; the group decides the selector, the tier and the in-use check of `adapters::targets::cache_busy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheGroup {
+    /// `caches` (and `cache-apt` for the root-only apt row).
+    Caches,
+    /// `uv`: the uv package cache, pruned by `uv cache prune`.
+    Uv,
+    /// `plugin`: roots declared in the owner's `kinds.d` files; never a table row.
+    Plugin,
+    /// `bazel`: shared disk and repository caches.
+    Bazel,
+}
+
+impl CacheGroup {
+    /// The selector a row of this group is listed under (`cache-apt` is decided by the row, not the group).
+    pub fn selector(self) -> SelectorId {
+        match self {
+            CacheGroup::Caches => SelectorId::Caches,
+            CacheGroup::Uv => SelectorId::Uv,
+            CacheGroup::Plugin => SelectorId::Plugin,
+            CacheGroup::Bazel => SelectorId::Bazel,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheRow {
     pub label: &'static str,
@@ -41,22 +68,47 @@ pub struct CacheRow {
     pub os: OsSet,
     /// Only root may clear it (apt).
     pub needs_root: bool,
+    pub group: CacheGroup,
 }
 
 impl CacheRow {
-    /// The apt cache sits behind `cache-apt`, every other cache behind `caches`.
+    /// The apt cache sits behind `cache-apt`, every other cache behind `caches` or its group's selector.
     pub fn is_apt(&self) -> bool {
         self.needs_root && matches!(self.source, CacheSource::Absolute(_))
     }
 }
 
 const fn row(label: &'static str, source: CacheSource, os: OsSet) -> CacheRow {
+    grouped(label, source, os, CacheGroup::Caches)
+}
+
+const fn grouped(
+    label: &'static str,
+    source: CacheSource,
+    os: OsSet,
+    group: CacheGroup,
+) -> CacheRow {
     CacheRow {
         label,
         source,
         os,
         needs_root: false,
+        group,
     }
+}
+
+/// The group of the cache row labelled `label` (`Caches` for a label no row has).
+/// Every plugin row is labelled `plugin:<id>`; no table row may start so.
+pub const PLUGIN_LABEL_PREFIX: &str = "plugin:";
+
+pub fn group_of_label(label: &str) -> CacheGroup {
+    if label.starts_with(PLUGIN_LABEL_PREFIX) {
+        return CacheGroup::Plugin;
+    }
+    CACHE_ROWS
+        .iter()
+        .find(|r| r.label == label)
+        .map_or(CacheGroup::Caches, |r| r.group)
 }
 
 use CacheSource::{Absolute, Home, Tool};
@@ -75,6 +127,7 @@ pub const CACHE_ROWS: &[CacheRow] = &[
         source: Absolute("/var/cache/apt/archives"),
         os: Linux,
         needs_root: true,
+        group: CacheGroup::Caches,
     },
     row("JetBrains caches", Home("Library/Caches/JetBrains"), Macos),
     row(
@@ -95,6 +148,30 @@ pub const CACHE_ROWS: &[CacheRow] = &[
     row("Homebrew cache", Home("Library/Caches/Homebrew"), Macos),
     row("Go build cache", Tool(CacheTool::Go), Both),
     row("pip cache", Tool(CacheTool::Pip), Both),
+    // `uv cache prune` empties what is unreachable; the directory is the default `uv cache dir` (a moved
+    // `UV_CACHE_DIR` is not followed).
+    grouped("uv cache", Home(".cache/uv"), Linux, CacheGroup::Uv),
+    grouped("uv cache", Home("Library/Caches/uv"), Macos, CacheGroup::Uv),
+    // The shared content-addressed caches only. Output bases are not rows: they are named by a hash, which
+    // the frozen `NamePattern` of the delete engine cannot express.
+    grouped(
+        "Bazel disk cache",
+        Home(".cache/bazel-disk-cache"),
+        Both,
+        CacheGroup::Bazel,
+    ),
+    grouped(
+        "Bazel disk cache (stapler-squad)",
+        Home(".cache/stapler-squad-bazel/disk"),
+        Both,
+        CacheGroup::Bazel,
+    ),
+    grouped(
+        "Bazel repository cache (stapler-squad)",
+        Home(".cache/stapler-squad-bazel/repo"),
+        Both,
+        CacheGroup::Bazel,
+    ),
 ];
 
 /// A cache cleaned by running its own tool instead of removing a path (Story 2.3.2). The classify allowlist
@@ -141,6 +218,14 @@ pub const CACHE_COMMANDS: &[CacheCommand] = &[
         programs: &["brew"],
         args: &["cleanup"],
         row_note: Some("brew cleanup (Homebrew's default prune window; --prune=all is not run)"),
+    },
+    CacheCommand {
+        label: "uv cache",
+        programs: &["uv"],
+        args: &["cache", "prune"],
+        row_note: Some(
+            "uv cache prune (removes unreachable entries only; the estimate is the whole cache, the measured bytes are what prune freed)",
+        ),
     },
     CacheCommand {
         label: SIMCTL_LABEL,

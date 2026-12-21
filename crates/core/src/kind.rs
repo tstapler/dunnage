@@ -135,6 +135,12 @@ pub enum SelectorId {
     BuildDirs,
     /// Aged unpacked crates and git checkouts below `CARGO_HOME` (`~/.cargo`).
     CargoHome,
+    /// The uv package cache, emptied by `uv cache prune` unless uv holds its lock or a uv tool is running.
+    Uv,
+    /// Cache directories the owner declared in `kinds.d/*.toml`; always guarded, never applied by `watch`.
+    Plugin,
+    /// Bazel's shared disk and repository caches, left alone while a Bazel server runs.
+    Bazel,
     Docker,
     DockerImages,
     DockerVolumes,
@@ -150,12 +156,15 @@ pub enum SelectorId {
 }
 
 impl SelectorId {
-    pub const ALL: [SelectorId; 11] = [
+    pub const ALL: [SelectorId; 14] = [
         SelectorId::Caches,
         SelectorId::CacheApt,
         SelectorId::Worktrees,
         SelectorId::BuildDirs,
         SelectorId::CargoHome,
+        SelectorId::Uv,
+        SelectorId::Bazel,
+        SelectorId::Plugin,
         SelectorId::Docker,
         SelectorId::DockerImages,
         SelectorId::DockerVolumes,
@@ -179,6 +188,9 @@ impl SelectorId {
             SelectorId::Worktrees => "worktrees",
             SelectorId::BuildDirs => "build-dirs",
             SelectorId::CargoHome => "cargo-home",
+            SelectorId::Uv => "uv",
+            SelectorId::Bazel => "bazel",
+            SelectorId::Plugin => "plugin",
             SelectorId::Docker => "docker",
             SelectorId::DockerImages => "docker-images",
             SelectorId::DockerVolumes => "docker-volumes",
@@ -199,6 +211,9 @@ impl SelectorId {
         SelectorId::Worktrees => ".claude/worktrees/agent-*",
         SelectorId::BuildDirs => "node_modules, cargo target (and its incremental/stale parts)",
         SelectorId::CargoHome => "old unpacked crates and git checkouts in CARGO_HOME (~/.cargo)",
+        SelectorId::Uv => "~/.cache/uv, pruned with 'uv cache prune' (skipped while uv holds its lock or a uv tool runs)",
+        SelectorId::Bazel => "shared Bazel disk and repository caches (skipped while a Bazel server runs)",
+        SelectorId::Plugin => "cache directories declared in ~/.config/dunnage/kinds.d/*.toml (guarded)",
         SelectorId::Docker => "dangling images, build cache",
         SelectorId::DockerImages => "unused tagged images pulled from a registry (locally built ones are skipped, LocalOnlyImage)",
         SelectorId::DockerVolumes => "unreferenced volumes (--docker-volumes anonymous|named)",
@@ -214,7 +229,11 @@ impl SelectorId {
     /// The kinds an item selected by this id can have.
     pub fn kinds(self) -> &'static [Kind] {
         match self {
-            SelectorId::Caches | SelectorId::CacheApt => &[Kind::Cache],
+            SelectorId::Caches
+            | SelectorId::CacheApt
+            | SelectorId::Uv
+            | SelectorId::Bazel
+            | SelectorId::Plugin => &[Kind::Cache],
             SelectorId::Worktrees => &[Kind::Worktree],
             SelectorId::BuildDirs => &[Kind::NodeModules, Kind::CargoTarget, Kind::CargoArtifact],
             SelectorId::CargoHome => &[Kind::CargoHome],
@@ -234,8 +253,13 @@ impl SelectorId {
         }
     }
 
-    /// The highest tier among the kinds behind this id (what `kinds` shows).
+    /// The highest tier among the kinds behind this id (what `kinds` shows). `bazel` and `plugin` are guarded
+    /// although they are the `cache` kind: Bazel can be written to while it is cleaned, and a plugin names
+    /// directories this repository has never seen. No plugin can be anything else.
     pub fn tier(self) -> Risk {
+        if matches!(self, SelectorId::Bazel | SelectorId::Plugin) {
+            return Risk::Guarded;
+        }
         self.kinds()
             .iter()
             .map(|k| k.risk())
@@ -257,7 +281,7 @@ pub fn selector_of(facts: &KindFacts) -> SelectorId {
             if c.apt {
                 SelectorId::CacheApt
             } else {
-                SelectorId::Caches
+                crate::cache_targets::group_of_label(&c.label).selector()
             }
         }
         KindFacts::Worktree(_) => SelectorId::Worktrees,

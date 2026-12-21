@@ -87,23 +87,23 @@ pub struct Io<'a> {
 
 impl Io<'_> {
     /// A closed pipe (`| head`) is not an error of the run (UX-38).
-    fn stdout(&mut self, text: &str) {
+    pub(crate) fn stdout(&mut self, text: &str) {
         let _ = self.out.write_all(text.as_bytes());
         let _ = self.out.flush();
     }
 
-    fn stderr(&mut self, text: &str) {
+    pub(crate) fn stderr(&mut self, text: &str) {
         let _ = self.err.write_all(text.as_bytes());
         let _ = self.err.flush();
     }
 
-    fn stderr_line(&mut self, text: &str) {
+    pub(crate) fn stderr_line(&mut self, text: &str) {
         self.stderr(&format!("{text}\n"));
     }
 }
 
 impl Ports<'_> {
-    fn registered(&self) -> Vec<SelectorId> {
+    pub(crate) fn registered(&self) -> Vec<SelectorId> {
         let mut v: Vec<SelectorId> = self
             .targets
             .iter()
@@ -131,7 +131,19 @@ impl Ports<'_> {
 
 /// Runs a parsed command line and returns the exit code.
 pub fn run(cli: &Cli, p: &Ports, io: &mut Io) -> i32 {
+    run_with_watch(cli, p, io, None)
+}
+
+/// [`run`], with the effects `dunnage watch` needs beyond a plan (its apply path and state file). Only the
+/// binary can supply them; every other entry point passes `None`.
+pub fn run_with_watch(
+    cli: &Cli,
+    p: &Ports,
+    io: &mut Io,
+    watch: Option<&crate::watch::Wiring>,
+) -> i32 {
     match &cli.command {
+        Some(Command::Watch(args)) => crate::watch::run(cli, args, p, io, watch),
         Some(Command::Status(args)) => {
             let mut s = status::run(args, cli.json, p.env.space, &p.term, Some(&p.env.dirs.home));
             if !cli.json && s.outcome.is_some() {
@@ -280,7 +292,13 @@ pub(crate) fn fs_block(report: &RunReport) -> FsBlock {
     FsBlock { snapshot, verdict }
 }
 
-fn plan_mode(cli: &Cli, sel: &Selection, registered: &[SelectorId], p: &Ports, io: &mut Io) -> i32 {
+pub(crate) fn plan_mode(
+    cli: &Cli,
+    sel: &Selection,
+    registered: &[SelectorId],
+    p: &Ports,
+    io: &mut Io,
+) -> i32 {
     let started = std::time::Instant::now();
     let executor = dunnage_core::executor::Executor::new(p.env, p.targets.clone(), options(cli, p));
     let report = match executor.run(sel, &Mode::Plan, None) {
